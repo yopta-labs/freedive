@@ -776,7 +776,7 @@ mod tests {
         ImageWithError,
     }
 
-    #[link(name = "deskdive_capture_fixture", kind = "static")]
+    #[link(name = "freedive_capture_fixture", kind = "static")]
     unsafe extern "C" {
         fn dd_test_filter_orders_uses_by_batch() -> bool;
         fn dd_test_capture(

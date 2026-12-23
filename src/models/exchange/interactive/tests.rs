@@ -207,6 +207,46 @@ fn coalescing_only_slows_the_recipient_that_dropped_a_frame() {
     );
 }
 
+#[test]
+fn only_the_requested_post_action_frame_gets_continuation_priority() {
+    let now = Instant::now();
+    let mut session = Session {
+        capabilities: InteractiveCapabilities {
+            vision: true,
+            ..Default::default()
+        },
+        pacer: FramePacer::new(15),
+        ..Default::default()
+    };
+    session.pacer.request(CapturePriority::Inference);
+    FramePacer::next_recipient([((), &mut session.pacer)], now).unwrap();
+    for id in 1..=4 {
+        session.queue_frame(observation(id, 0), 7);
+    }
+    let deadline = now + Duration::from_secs(1);
+    assert_eq!(session.pacer.due_at(now), Some(deadline));
+    let wait = |id| VisualWait {
+        command_id: "click".into(),
+        target: PostAction::Verified(id),
+        deadline,
+        step: None,
+        pending: None,
+        offered: None,
+        answer: None,
+    };
+    let due = now + Duration::from_nanos(66_666_667);
+    session.begin_visual(wait(4));
+    assert_eq!(session.pacer.due_at(now), Some(due));
+    session.begin_visual(wait(6));
+    assert!(session.latest.is_none());
+    assert_eq!(session.pacer.due_at(now), None);
+    session.queue_frame(observation(5, 0), 7);
+    assert_eq!(session.pacer.due_at(now), None);
+    session.queue_frame(observation(6, 0), 7);
+    assert_eq!(session.pacer.due_at(now), Some(due));
+    assert_eq!(session.latest.as_ref().unwrap().0.observation_id, 6);
+}
+
 #[tokio::test]
 async fn retirement_notifies_owner_before_a_stalled_cancel_write() {
     let stalled = Arc::new(std::sync::atomic::AtomicBool::new(false));

@@ -447,7 +447,7 @@ fn inherited_directory_upgrades_to_a_private_user_acl() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let path = root.path().join("legacy");
     fs::create_dir(&path)?;
-    let config = path.join("deskdive.toml");
+    let config = path.join("freedive.toml");
     let ledger = path.join("usage-2026-12-22.jsonl");
     let log = path.join("daemon.log");
     fs::write(&config, b"version=1\n")?;

@@ -333,7 +333,7 @@ impl TempShot {
             .map(PathBuf::from)
             .filter(|path| path.is_dir())
             .unwrap_or_else(std::env::temp_dir);
-        let dir = base.join(format!("deskdive-shot-{}", uuid::Uuid::new_v4()));
+        let dir = base.join(format!("freedive-shot-{}", uuid::Uuid::new_v4()));
         std::fs::DirBuilder::new()
             .mode(0o700)
             .create(&dir)
@@ -571,8 +571,8 @@ fn kwin_timeout() -> DesktopError {
 
 fn kwin_unauthorized_error(error: &zbus::Error) -> DesktopError {
     DesktopError::Unavailable(format!(
-        "KWin ScreenShot2 did not authorize DeskDive ({}); run \
-         `deskdive register` to install ~/.local/share/applications/deskdive.desktop \
+        "KWin ScreenShot2 did not authorize FreeDive ({}); run \
+         `freedive register` to install ~/.local/share/applications/freedive.desktop \
          with X-KDE-DBUS-Restricted-Interfaces={KWIN_INTERFACE}",
         kwin_dbus_error(error)
     ))

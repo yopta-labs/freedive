@@ -73,6 +73,32 @@ impl From<ExitStatusCode> for ManagementError {
     }
 }
 
+fn connect_error(host: HostKind, error: io::Error) -> ManagementError {
+    if host != HostKind::Freehand {
+        return ExitStatusCode::Config.into();
+    }
+    let detail = match error.kind() {
+        io::ErrorKind::AlreadyExists => {
+            "Another mcp_servers.freedive entry exists in Freehand. No settings changed."
+        }
+        io::ErrorKind::InvalidData => {
+            "Invalid Freehand config.json. Check the JSON and mcp_servers object."
+        }
+        io::ErrorKind::InvalidInput => {
+            "Invalid Freehand config path. Use --host-config with the actual JSON file."
+        }
+        io::ErrorKind::PermissionDenied => {
+            "Permission denied while updating the Freehand configuration."
+        }
+        _ => "Could not update the Freehand configuration.",
+    };
+    ManagementError {
+        code: ExitStatusCode::Config,
+        json: Some(json!({"ok": false, "error":"freehand_config", "detail":detail})),
+        detail: Some(detail.into()),
+    }
+}
+
 impl From<serde_json::Error> for ManagementError {
     fn from(_: serde_json::Error) -> Self {
         Self::from(ExitStatusCode::Runtime)
@@ -287,17 +313,30 @@ pub async fn dispatch_management(
                 }
             }
         }
-        Command::Connect { host, host_config } => to_value(
+        Command::Connect {
+            host,
+            host_config,
+            check: true,
+        } => {
+            let registered = connect::registered(host, host_config.as_deref())
+                .map_err(|e| connect_error(host, e))?;
+            json!({ "registered": registered })
+        }
+        Command::Connect {
+            host,
+            host_config,
+            check: false,
+        } => to_value(
             dispatch_connect(
                 host,
                 Some(&std::env::current_exe().map_err(|_| ExitStatusCode::Runtime)?),
                 host_config.as_deref(),
             )
-            .map_err(|_| ExitStatusCode::Config)?,
+            .map_err(|e| connect_error(host, e))?,
         )?,
         Command::Disconnect { host, host_config } => to_value(
             dispatch_connect(host, None, host_config.as_deref())
-                .map_err(|_| ExitStatusCode::Config)?,
+                .map_err(|e| connect_error(host, e))?,
         )?,
         other => {
             cli.command = Some(other);
@@ -490,7 +529,7 @@ pub fn dispatch_credentials(
             use std::io::IsTerminal;
             if !stdin && io::stdin().is_terminal() {
                 return Err(ModelError::Config(
-                    "Pipe a credential to DeskDive or use --stdin".into(),
+                    "Pipe a credential to FreeDive or use --stdin".into(),
                 ));
             }
             let mut input = String::new();

@@ -287,7 +287,7 @@ fn command_line_quotes_program_and_only_needed_arguments() {
 fn empty_pipe_requires_writer_closure_after_exit() {
     use std::io::{Read, Write};
 
-    const EXIT_CHILD: &str = "DESKDIVE_SUBPROCESS_EXIT7";
+    const EXIT_CHILD: &str = "FREEDIVE_SUBPROCESS_EXIT7";
     if std::env::var_os(EXIT_CHILD).is_some() {
         std::process::exit(7);
     }

@@ -1,15 +1,17 @@
 # Architecture and Extension Guide
 
-DeskDive `v0.5.0` organizes the codebase into decoupled layers with unified execution lineage, explicit capability negotiation, and strict isolation between clean observations, human supervision, and external adapters.
+> Справка адаптирована из [DeskDive](https://github.com/lymvista/DeskDive/tree/0baa3fe55e14b1707b11973ef3cca96ea41c6b5a/docs). Актуальная установка и проверенные возможности FreeDive описаны в [README](../README.md).
+
+FreeDive organizes the codebase into decoupled layers with unified execution lineage, explicit capability negotiation, and strict isolation between clean observations, human supervision, and external adapters.
 
 ## System overview
 
 ```mermaid
 flowchart TB
   subgraph E["1. Entry Points"]
-    UI["deskdive ui\n(Wizard + 4-view TUI)"]
+    UI["freedive ui\n(Wizard + 4-view TUI)"]
     CLI["CLI commands\n(incl. events --jsonl, --json)"]
-    MCP["deskdive mcp / connect\n(Persistent client registration)"]
+    MCP["freedive mcp / connect\n(Persistent client registration)"]
     ACP["Local ACP uplinks\n(deprecated; frozen for removal)"]
     HUD["Native HUD & Tray\n(Pill, Companion, Confirm, AnnotationLayer)"]
   end
@@ -47,10 +49,10 @@ flowchart TB
 ## Core architectural boundaries
 
 1. **Entry points (`src/cli/`, `src/tui/`, `src/mcp.rs`, `src/connect/`, `src/overlay/`, `src/tray/`)**
-   All human and agent surfaces route through the same host and daemon contracts. `deskdive connect` uses a compiled host descriptor table with shared leading UTF-8 BOM handling and atomic replacement (preserving BOM bytes on edited files). `src/overlay/` separates `AnnotationLayer` (retained bounds across repaints and monitor switches, normalized rectangles, optional hover-clear, `PointerHint` rings) and independent HUD monitor selection (`[ui] hud_monitor` / `--hud-monitor`) from control authority. Guide mode renders annotations with zero desktop execution.
+   All human and agent surfaces route through the same host and daemon contracts. `freedive connect` uses a compiled host descriptor table with shared leading UTF-8 BOM handling and atomic replacement (preserving BOM bytes on edited files). `src/overlay/` separates `AnnotationLayer` (retained bounds across repaints and monitor switches, normalized rectangles, optional hover-clear, `PointerHint` rings) and independent HUD monitor selection (`[ui] hud_monitor` / `--hud-monitor`) from control authority. Guide mode renders annotations with zero desktop execution.
 
 2. **Resident daemon, external host, and idempotency (`src/daemon/`, `src/host/`)**
-   A single background process owns the active desktop session under `DesktopClaim` (`runtime.lock`). Local IPC v2 runs over a `0700` Unix domain socket (with `$XDG_RUNTIME_DIR` or `/tmp/deskdive-<uid>-<hash>` fallback when `$HOME` exceeds `SUN_LEN`) or a current-SID-restricted Windows Named Pipe. `ExternalHost` separates explicit persistent client registration (`RegisterClient` / `RetireClient`) from short-lived IPC requests, coordinates `ExternalTurn` lifecycles, preserves canonical mutation idempotency (`GetResult`), exposes `HostCapabilities` (including `SurfaceCapabilities` and `semantic_only`), and issues priority scoped `Release` / `ReleaseAll` without queueing behind an active Hold.
+   A single background process owns the active desktop session under `DesktopClaim` (`runtime.lock`). Local IPC v2 runs over a `0700` Unix domain socket (with `$XDG_RUNTIME_DIR` or `/tmp/freedive-<uid>-<hash>` fallback when `$HOME` exceeds `SUN_LEN`) or a current-SID-restricted Windows Named Pipe. `ExternalHost` separates explicit persistent client registration (`RegisterClient` / `RetireClient`) from short-lived IPC requests, coordinates `ExternalTurn` lifecycles, preserves canonical mutation idempotency (`GetResult`), exposes `HostCapabilities` (including `SurfaceCapabilities` and `semantic_only`), and issues priority scoped `Release` / `ReleaseAll` without queueing behind an active Hold.
 
 3. **Unified execution lineage, policy, and control (`src/control/`)**
    `Owner`, `Authority`, `PolicyGate`, and `Motion` track every step from `ProposalOrigin` and `StepRef` through `EvidenceRefs` (`EntryEvidenceRef` closed enums) and a 5-state `DispatchDisposition` (`not_dispatched`, `already_satisfied`, `dispatched`, `partial`, `uncertain`) separate from adapter receipt, application settlement, and post-action verification.
@@ -60,7 +62,7 @@ flowchart TB
    - Live effect-edge preflight checks target/hit/focus evidence right before press edges. Physical takeover (`Physical`) beats companion hints (`PointerHint`), synthetic inputs (`Synthetic`), and external injected input (`ExternalInjected`).
 
 4. **Session context, five-role inference, and realtime sync (`src/context/`, `src/models/`, `src/config/`)**
-   `Owner`-managed `SessionContext` maintains typed task state, objectives, and pinned anchors outside append-only prompt epochs, projecting role-specific handovers without leaking raw rasters or adapter payloads. `Catalog` resolves `deskdive.toml` (`version = 1`) into a `RoutePlan` across bounded HTTP and interactive WebSocket exchanges. Realtime adapters enforce `ImagePrerequisite`, recipient-specific `FrameDelivery` barriers (1 s fallback without blocking voice interruption), local-first cancellation, per-recipient adaptive pacing, verified `supports_store_false` client replay, and optional `/v1/audio/speech` `VoiceOutput`.
+   `Owner`-managed `SessionContext` maintains typed task state, objectives, and pinned anchors outside append-only prompt epochs, projecting role-specific handovers without leaking raw rasters or adapter payloads. `Catalog` resolves `freedive.toml` (`version = 1`) into a `RoutePlan` across bounded HTTP and interactive WebSocket exchanges. Realtime adapters enforce `ImagePrerequisite`, recipient-specific `FrameDelivery` barriers (1 s fallback without blocking voice interruption), local-first cancellation, per-recipient adaptive pacing, verified `supports_store_false` client replay, and optional `/v1/audio/speech` `VoiceOutput`.
 
 5. **Surfaces, framing, semantic snapshots, and supervised helpers (`src/desktop/`, `src/surface/`, `src/subprocess/`)**
    - `ObservationIndex` and `ObservationViewport` track up to 64 pixel-free observation records and up to 16 half-open `ViewRegion` tiles with integer rounding for both pixel-center projection and half-open crop coverage, rejecting stale or expired contexts (`stale_context`, `observation_expired`, `stream_stalled`).
@@ -74,7 +76,7 @@ flowchart TB
 6. **Passive event stream, operational logging, and private storage (`src/session_events/`, `src/logging/`, `src/private_fs/`, `src/telemetry/`)**
    When `[session_events] enabled = true`, `LocalSessionEvents` emits Schema `1` read-only `SessionFact` records (15 variants including `InputStateChanged` and `Gap`) while excluding rasters, raw commands, key identities, region labels, and adapter payloads. Operational logs (`src/logging/`) run off a bounded background writer with redaction, rotation, domain filters (`--log` / `[logging]`), and diskless fallback (`max_file_bytes = 0` or `stderr` defaults for management commands). Secrets live in environment variables or `0600` / native Win32 ACL storage (`src/private_fs/`) with `zeroize` buffer clearing on drop. Realtime barge-in recovery allows bare `Inspect` and `Wait` rebinding (`src/control/owner/dialogue.rs`), and Wayland physical takeover tracks clickpad buttons and slow motion rings (`src/control/owner/intervention.rs`). Local ACP uplinks (`src/daemon/acp.rs`) are frozen and deprecated for removal in the next release.
 
-## Where to extend DeskDive
+## Where to extend FreeDive
 
 | Task | Primary files |
 | --- | --- |

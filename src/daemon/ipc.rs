@@ -276,15 +276,15 @@ pub fn default_ipc_endpoint() -> PathBuf {
     #[cfg(unix)]
     {
         crate::config::default_config_dir()
-            .map(|dir| transport::resolve_endpoint(dir.join("run").join("deskdive.sock")))
+            .map(|dir| transport::resolve_endpoint(dir.join("run").join("freedive.sock")))
             .unwrap_or_else(|| {
-                PathBuf::from(format!("/tmp/deskdive-{}/deskdive.sock", transport::uid()))
+                PathBuf::from(format!("/tmp/freedive-{}/freedive.sock", transport::uid()))
             })
     }
     #[cfg(windows)]
     {
         let user = transport::user_sid().unwrap_or_default();
-        PathBuf::from(format!(r"\\.\pipe\deskdive-ipc-{user}"))
+        PathBuf::from(format!(r"\\.\pipe\freedive-ipc-{user}"))
     }
 }
 

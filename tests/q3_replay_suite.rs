@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant as WallInstant},
 };
 
-use deskdive::{
+use freedive::{
     audio::{AudioBackend, MockAudio, PlaybackPosition},
     config::{MemoryProfileId, MemoryStore, UplinkKind},
     control::{
@@ -59,7 +59,7 @@ fn record_q3_section(section: &str, payload: Value) {
     let map = REPORT.get_or_init(|| Mutex::new(serde_json::Map::new()));
     let mut guard = map.lock().unwrap();
     guard.insert(section.to_owned(), payload.clone());
-    if let Ok(path) = std::env::var("DESKDIVE_Q3_REPORT_PATH")
+    if let Ok(path) = std::env::var("FREEDIVE_Q3_REPORT_PATH")
         && !path.trim().is_empty()
     {
         if let Some(parent) = Path::new(&path).parent() {
@@ -308,7 +308,7 @@ fn synth_observation(
         active_window: Some(WindowInfo {
             id: focus.into(),
             title: focus.into(),
-            app: Some("deskdive-test".into()),
+            app: Some("freedive-test".into()),
             editable: None,
             bounds: Some(Rect {
                 x: 0,
@@ -780,7 +780,7 @@ struct MeteredBrain {
 
 impl Brain for MeteredBrain {
     fn open(&self, ctx: Ctx, input: Input<BrainInput>) -> Output<BrainEvent> {
-        deskdive::models::Brain::open(&*self.harness, ctx, input)
+        freedive::models::Brain::open(&*self.harness, ctx, input)
     }
 
     fn usage(&self) -> Usage {
@@ -1050,7 +1050,7 @@ async fn q3_tier1_acp_5agent_presets_and_permission_isolation() {
     // 3. Stdio JSON-RPC ACP handshake + prompt serialization check (Unix fixture).
     #[cfg(unix)]
     let acp_stdio_ok = {
-        use deskdive::{
+        use freedive::{
             config::UplinkConfig,
             daemon::uplink::{UplinkEvent, from_config},
         };

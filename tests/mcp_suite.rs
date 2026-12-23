@@ -9,7 +9,7 @@ use std::{
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use deskdive::{
+use freedive::{
     config::AppConfig,
     control::{ControlHandle, ExecutionMode, GrantOwner, SessionState},
     daemon::{DaemonServer, LocalIpcClient, spawn_ipc_server},
@@ -55,7 +55,7 @@ fn ipc_peer(control: &ControlHandle, dir: &std::path::Path) -> (DaemonServer, Ar
     let endpoint = dir.join("run/mcp.sock");
     #[cfg(windows)]
     let endpoint =
-        std::path::PathBuf::from(format!(r"\\.\pipe\deskdive-test-{}", uuid::Uuid::new_v4()));
+        std::path::PathBuf::from(format!(r"\\.\pipe\freedive-test-{}", uuid::Uuid::new_v4()));
     (server, Arc::new(LocalIpcClient::new(endpoint)))
 }
 
@@ -194,7 +194,7 @@ async fn handshake_and_tool_discovery_are_one_frame_per_request_and_silent_for_n
         let wire = &status["host_capabilities"];
         assert!(wire["operations"]["semantic_only"].is_boolean());
         let caps: HostCapabilities = serde_json::from_value(wire.clone()).unwrap();
-        assert_eq!(caps.surface.kind, deskdive::surface::SurfaceKind::Native);
+        assert_eq!(caps.surface.kind, freedive::surface::SurfaceKind::Native);
         assert!(caps.operations.observe && caps.operations.annotate && caps.operations.get_result);
         assert!(caps.action_admission);
         assert_eq!(caps.surface.max_hold_ms, 0);
@@ -490,7 +490,7 @@ async fn session_reset_renegotiates_registration_and_forgets_views_and_replay_so
 
 #[tokio::test]
 async fn only_the_selected_mcp_client_can_take_a_hud_command() {
-    use deskdive::overlay::OverlayEvent;
+    use freedive::overlay::OverlayEvent;
 
     let io = Arc::new(Harness::default());
     let control = io.start().await;
@@ -587,7 +587,7 @@ async fn only_the_selected_mcp_client_can_take_a_hud_command() {
 
 #[tokio::test]
 async fn semantic_only_rejects_each_image_selector_before_any_host_request() {
-    use deskdive::daemon::{DaemonIpc, IpcRequest, IpcResponse};
+    use freedive::daemon::{DaemonIpc, IpcRequest, IpcResponse};
 
     struct NoRequests;
     impl DaemonIpc for NoRequests {
@@ -643,7 +643,7 @@ async fn semantic_only_rejects_each_image_selector_before_any_host_request() {
 
 #[tokio::test]
 async fn semantic_only_negotiation_never_falls_back_to_images_or_replaces_a_crop() {
-    use deskdive::{
+    use freedive::{
         daemon::{DaemonIpc, ExternalIpcRequest, IpcRequest, IpcResponse},
         desktop::{SemanticSnapshot, WindowIdentity, semantic::SemanticNode},
         host::{ExternalReply, ExternalRequest},
@@ -1063,7 +1063,7 @@ async fn attached(control: &ControlHandle, request: Value) -> Value {
 }
 
 async fn assert_invalid_before_submit(requests: &[Value]) {
-    use deskdive::{
+    use freedive::{
         config::AppConfig,
         daemon::{DaemonIpc, DaemonServer, IpcRequest, IpcResponse},
         mcp::serve_rw_over_ipc,
@@ -1509,7 +1509,7 @@ async fn attached_mcp_keeps_the_grant_through_local_review_and_execution_after_d
     assert_eq!(review_id, id);
     assert!(matches!(
         outcome.unwrap(),
-        deskdive::control::ResultMsg::Executed { .. }
+        freedive::control::ResultMsg::Executed { .. }
     ));
     assert!(io.checks.lock().unwrap().is_empty());
     assert_eq!(io.applied.lock().unwrap().len(), 1);
@@ -1858,9 +1858,9 @@ async fn mcp_delete_requires_local_review_no_tool_can_confirm_or_bypass_it() {
         SessionState::Reviewing
     );
     for key in ["Ctrl", "Enter"] {
-        io.input.push(deskdive::desktop::InputEvent {
+        io.input.push(freedive::desktop::InputEvent {
             server_time_ms: None,
-            source: deskdive::desktop::InputSource::Synthetic,
+            source: freedive::desktop::InputSource::Synthetic,
             at: tokio::time::Instant::now(),
             kind: InputKind::Key {
                 key: key.into(),
@@ -1989,7 +1989,7 @@ async fn pipelined_stop_does_not_wait_for_a_long_action_or_unblock_queued_input(
 
 #[tokio::test]
 async fn scoped_release_and_lookup_overtake_queued_requests_during_a_hold() {
-    use deskdive::{
+    use freedive::{
         control::{StepRef, start_control},
         models::routing::{RoutingConfig, build_models},
     };
@@ -2015,7 +2015,7 @@ async fn scoped_release_and_lookup_overtake_queued_requests_during_a_hold() {
     for remote in [false, true] {
         let desktop = Arc::new(FakeDesktop::new());
         let control = start_control(
-            deskdive::control::ControlConfig {
+            freedive::control::ControlConfig {
                 max_hold_ms: 1000,
                 ..config()
             },
@@ -2303,7 +2303,7 @@ async fn invalid_roi_on_another_monitor_keeps_the_last_visible_action_frame() {
 #[cfg(unix)]
 #[tokio::test]
 async fn ipc_observation_preserves_monitor_window_and_pointer_geometry() {
-    use deskdive::{
+    use freedive::{
         config::AppConfig,
         daemon::{DaemonServer, LocalIpcClient, spawn_ipc_server},
         desktop::WindowInfo,
@@ -2338,7 +2338,7 @@ async fn ipc_observation_preserves_monitor_window_and_pointer_geometry() {
     let dir = tempfile::tempdir().unwrap();
     let server = DaemonServer::new(
         control,
-        Arc::new(deskdive::overlay::FakeOverlay::new()),
+        Arc::new(freedive::overlay::FakeOverlay::new()),
         dir.path().join("app.toml"),
         &AppConfig::default(),
         JsonlLedger::new(dir.path().join("logs")).unwrap(),
@@ -2395,7 +2395,7 @@ async fn ipc_observation_preserves_monitor_window_and_pointer_geometry() {
 #[cfg(unix)]
 #[tokio::test]
 async fn guide_can_draw_but_review_rejects_canvas_changes_on_both_transports() {
-    use deskdive::{
+    use freedive::{
         config::AppConfig,
         daemon::{DaemonServer, LocalIpcClient, spawn_ipc_server},
         mcp::serve_rw_over_ipc,
@@ -2473,7 +2473,7 @@ async fn guide_can_draw_but_review_rejects_canvas_changes_on_both_transports() {
 
 #[tokio::test]
 async fn headless_overlay_refuses_confirmation_gated_actions_without_entering_reviewing() {
-    use deskdive::{
+    use freedive::{
         config::AppConfig,
         daemon::{DaemonServer, LocalIpcClient, spawn_ipc_server},
         mcp::serve_rw_over_ipc,
@@ -2498,7 +2498,7 @@ async fn headless_overlay_refuses_confirmation_gated_actions_without_entering_re
         let endpoint = dir.path().join("run/mcp.sock");
         #[cfg(windows)]
         let endpoint =
-            std::path::PathBuf::from(format!(r"\\.\pipe\deskdive-test-{}", uuid::Uuid::new_v4()));
+            std::path::PathBuf::from(format!(r"\\.\pipe\freedive-test-{}", uuid::Uuid::new_v4()));
         let task = remote.then(|| spawn_ipc_server(&endpoint, server.clone()).unwrap());
         let request = |rpc: Value| {
             let control = control.clone();
@@ -2610,7 +2610,7 @@ async fn headless_overlay_refuses_confirmation_gated_actions_without_entering_re
 
 #[tokio::test]
 async fn pointer_actions_map_a_point_in_the_observed_monitor_frame() {
-    use deskdive::desktop::{CaptureRequest, DesktopBackend};
+    use freedive::desktop::{CaptureRequest, DesktopBackend};
     // Issue #106: a primary monitor narrower than the virtual desktop.
     let display = |id: &str, x, width| MonitorInfo {
         id: id.into(),
@@ -2750,7 +2750,7 @@ async fn mcp_rejects_return_observation_after_cropped_observe_until_full_observe
 
 #[tokio::test]
 async fn guide_mcp_keeps_annotations_on_the_drawn_monitor() {
-    use deskdive::overlay::{AnnotationLifecycle, AnnotationOwner, OverlayShape};
+    use freedive::overlay::{AnnotationLifecycle, AnnotationOwner, OverlayShape};
     let display = |id: &str, x, y, width, height| MonitorInfo {
         id: id.into(),
         bounds: Rect {
@@ -2972,11 +2972,11 @@ async fn guide_mcp_keeps_annotations_on_the_drawn_monitor() {
 type StandalonePipe = (
     tokio::io::WriteHalf<tokio::io::DuplexStream>,
     tokio::io::Lines<tokio::io::BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>>,
-    tokio::task::JoinHandle<Result<(), deskdive::mcp::McpError>>,
+    tokio::task::JoinHandle<Result<(), freedive::mcp::McpError>>,
 );
 
 fn spawn_standalone_pipe(control: ControlHandle) -> StandalonePipe {
-    use deskdive::mcp::serve_rw_standalone;
+    use freedive::mcp::serve_rw_standalone;
     use tokio::io::{AsyncBufReadExt, BufReader, duplex};
 
     let (client, server_io) = duplex(4096);
@@ -3011,7 +3011,7 @@ fn claimed_server(
     dir: &std::path::Path,
     control: ControlHandle,
 ) -> (std::path::PathBuf, DaemonServer) {
-    use deskdive::control::{ClaimError, DesktopClaim};
+    use freedive::control::{ClaimError, DesktopClaim};
     let run_dir = dir.join("run");
     let claim = DesktopClaim::try_acquire(&run_dir).unwrap();
     let server = DaemonServer::new_with_options(
@@ -3035,7 +3035,7 @@ fn claimed_server(
 
 #[tokio::test]
 async fn standalone_mcp_flushes_session_stop_reply_and_releases_runtime_lock_without_eof() {
-    use deskdive::control::DesktopClaim;
+    use freedive::control::DesktopClaim;
     use std::time::Duration;
 
     let dir = tempfile::tempdir().unwrap();
@@ -3069,7 +3069,7 @@ async fn standalone_mcp_flushes_session_stop_reply_and_releases_runtime_lock_wit
 
 #[tokio::test]
 async fn standalone_mcp_exits_and_releases_runtime_lock_on_external_hud_stop_while_idle() {
-    use deskdive::{control::DesktopClaim, overlay::OverlayEvent};
+    use freedive::{control::DesktopClaim, overlay::OverlayEvent};
     use std::time::Duration;
 
     let dir = tempfile::tempdir().unwrap();
@@ -3105,7 +3105,7 @@ async fn standalone_mcp_exits_and_releases_runtime_lock_on_external_hud_stop_whi
 
 #[tokio::test]
 async fn standalone_mcp_flushes_in_flight_and_pipelined_replies_before_exiting_on_stop() {
-    use deskdive::overlay::OverlayEvent;
+    use freedive::overlay::OverlayEvent;
     use std::time::Duration;
 
     for external_stop in [true, false] {

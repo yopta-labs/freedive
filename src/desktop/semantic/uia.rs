@@ -1,4 +1,4 @@
-//! One bounded UIA request per windowless, supervised copy of DeskDive.
+//! One bounded UIA request per windowless, supervised copy of FreeDive.
 //! The parent never creates a COM object or waits for an apartment to exit.
 
 #[cfg(windows)]
@@ -28,7 +28,7 @@ use crate::{
     surface::SurfaceBindingRef,
 };
 
-const HELPER_ARG: &str = "--deskdive-uia-helper";
+const HELPER_ARG: &str = "--freedive-uia-helper";
 const MAX_REQUEST: usize = 64 * 1024;
 const MAX_REPLY: usize = 2 * 1024 * 1024;
 

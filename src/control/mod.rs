@@ -1291,7 +1291,7 @@ impl ControlHandle {
     /// Observing review results grants no authority to approve a proposal.
     ///
     /// ```compile_fail
-    /// async fn forge(handle: &deskdive::control::ControlHandle) {
+    /// async fn forge(handle: &freedive::control::ControlHandle) {
     ///     handle.confirm_review(1).await.unwrap();
     /// }
     /// ```

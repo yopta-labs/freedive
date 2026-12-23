@@ -1,4 +1,4 @@
-//! Profile-scoped persistent memory in the DeskDive configuration directory.
+//! Profile-scoped persistent memory in the FreeDive configuration directory.
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -116,7 +116,7 @@ fn contains_sensitive_memory(text: &str) -> bool {
 impl MemoryStore {
     pub const MAX_CHARS: usize = 1_500;
 
-    /// The caller supplies DeskDive's config root. Never search the working directory.
+    /// The caller supplies FreeDive's config root. Never search the working directory.
     pub fn new(config_dir: impl AsRef<Path>, profile: &MemoryProfileId) -> io::Result<Self> {
         let root = config_dir.as_ref();
         if !root.is_absolute()
@@ -144,7 +144,7 @@ impl MemoryStore {
 
     fn lock(&self) -> io::Result<fs::File> {
         let dir = self.path.parent().unwrap();
-        // Scope link rejection to DeskDive's config and memory boundaries so
+        // Scope link rejection to FreeDive's config and memory boundaries so
         // OS-level directory links (such as macOS /var -> /private/var) work.
         if let Some(root) = dir.parent() {
             reject_link(root)?;

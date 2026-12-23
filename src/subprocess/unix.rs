@@ -1,18 +1,31 @@
 //! Unix helper process group containment.
 use std::{
-    io::{self, PipeReader, PipeWriter},
-    os::{
-        fd::AsRawFd,
-        unix::process::{CommandExt, ExitStatusExt},
-    },
-    process::{Child, Command, ExitStatus, Stdio},
+    io::{self, PipeReader},
+    os::{fd::AsRawFd, unix::process::ExitStatusExt},
+    process::ExitStatus,
     thread,
 };
 
 use super::{HelperError, TEARDOWN_GRACE};
 
+#[cfg(target_os = "macos")]
+mod darwin;
+#[cfg(target_os = "macos")]
+pub(super) use darwin::spawn;
+#[cfg(target_os = "macos")]
+pub(super) struct Process(libc::pid_t);
+
+#[cfg(not(target_os = "macos"))]
+use std::{
+    io::PipeWriter,
+    os::unix::process::CommandExt,
+    process::{Child, Command, Stdio},
+};
+
+#[cfg(not(target_os = "macos"))]
 pub(super) struct Process(Child);
 
+#[cfg(not(target_os = "macos"))]
 pub(super) fn spawn(
     mut command: Command,
     stdin: PipeReader,
@@ -83,6 +96,16 @@ pub(super) fn available(pipe: &PipeReader, exited: bool) -> io::Result<usize> {
 }
 
 impl Process {
+    fn pid(&self) -> libc::pid_t {
+        #[cfg(target_os = "macos")]
+        {
+            self.0
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            self.0.id() as libc::pid_t
+        }
+    }
     pub(super) fn exit_status(&self) -> io::Result<Option<ExitStatus>> {
         // Keep the group leader waitable until after the last killpg. Its PID
         // cannot be recycled for an unrelated group during the grace period.
@@ -90,7 +113,7 @@ impl Process {
             let mut info = std::mem::zeroed();
             if libc::waitid(
                 libc::P_PID,
-                self.0.id(),
+                self.pid() as _,
                 &mut info,
                 libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
             ) != 0
@@ -116,11 +139,18 @@ impl Process {
 
 impl Drop for Process {
     fn drop(&mut self) {
-        let group = self.0.id() as libc::pid_t;
+        let group = self.pid();
         // This runs on the supervisor thread, including after leader exit.
         unsafe { libc::killpg(group, libc::SIGTERM) };
         thread::sleep(TEARDOWN_GRACE);
         unsafe { libc::killpg(group, libc::SIGKILL) };
+        #[cfg(not(target_os = "macos"))]
         let _ = self.0.wait();
+        #[cfg(target_os = "macos")]
+        while unsafe { libc::waitpid(group, std::ptr::null_mut(), 0) } < 0 {
+            if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+                break;
+            }
+        }
     }
 }

@@ -5,7 +5,7 @@ use std::{
     time::{Duration, UNIX_EPOCH},
 };
 
-use deskdive::{
+use freedive::{
     audio::{AudioTap, TapSource},
     config::RecordingSettings,
     overlay::hud_snapshot::Exclusion,
@@ -21,7 +21,7 @@ static HUD_LOCK: Mutex<()> = Mutex::new(());
 
 #[test]
 fn hud_snapshot_tracks_exclusion_until_cleared() {
-    use deskdive::{desktop::Rect, overlay::hud_snapshot};
+    use freedive::{desktop::Rect, overlay::hud_snapshot};
 
     let _lock = HUD_LOCK.lock().unwrap();
     let area = Rect {
@@ -38,7 +38,7 @@ fn hud_snapshot_tracks_exclusion_until_cleared() {
 
     #[cfg(target_os = "windows")]
     {
-        use deskdive::recording::windows::WinRecorder;
+        use freedive::recording::windows::WinRecorder;
 
         let settings = RecordingSettings {
             include_hud: false,
@@ -62,7 +62,7 @@ fn hud_snapshot_tracks_exclusion_until_cleared() {
 
 #[test]
 fn hud_pixels_are_retained_only_while_recording() {
-    use deskdive::{desktop::Rect, overlay::hud_snapshot};
+    use freedive::{desktop::Rect, overlay::hud_snapshot};
 
     let _lock = HUD_LOCK.lock().unwrap();
     let area = Rect {
@@ -97,7 +97,7 @@ fn hud_pixels_are_retained_only_while_recording() {
 
 #[test]
 fn windows_recording_adds_only_excluded_layers_to_the_sink_copy() {
-    use deskdive::{desktop::Rect, overlay::hud_snapshot};
+    use freedive::{desktop::Rect, overlay::hud_snapshot};
     let _lock = HUD_LOCK.lock().unwrap();
     let area = Rect {
         x: -2,
@@ -154,7 +154,7 @@ fn windows_recording_adds_only_excluded_layers_to_the_sink_copy() {
 
 #[test]
 fn clean_recording_rejects_a_queued_shared_frame_even_after_withdrawal() {
-    use deskdive::{desktop::Rect, overlay::hud_snapshot};
+    use freedive::{desktop::Rect, overlay::hud_snapshot};
     let _lock = HUD_LOCK.lock().unwrap();
     let area = Rect {
         x: 0,
@@ -206,11 +206,11 @@ fn private_directory_and_atomic_publication_with_utc_collision_suffixes() {
         assert_eq!(
             path,
             dir.join(format!(
-                ".deskdive-20000229-123456-{}.part.mp4",
+                ".freedive-20000229-123456-{}.part.mp4",
                 std::process::id()
             ))
         );
-        let final_path = dir.join(format!("deskdive-20000229-123456{suffix}.mp4"));
+        let final_path = dir.join(format!("freedive-20000229-123456{suffix}.mp4"));
         fs::write(&path, format!("movie{suffix}")).unwrap();
         assert!(!final_path.exists());
         assert_eq!(part.finalize().unwrap(), final_path);
@@ -221,7 +221,7 @@ fn private_directory_and_atomic_publication_with_utc_collision_suffixes() {
         );
     }
     assert_eq!(
-        fs::read_to_string(dir.join("deskdive-20000229-123456.mp4")).unwrap(),
+        fs::read_to_string(dir.join("freedive-20000229-123456.mp4")).unwrap(),
         "movie"
     );
     #[cfg(unix)]
@@ -704,9 +704,9 @@ fn predicted_playback_does_not_skip_earlier_mic_audio() {
 #[cfg(target_os = "linux")]
 #[test]
 fn linux_recording_probe_and_isolated_x11_mux() {
-    use deskdive::recording::{audio::timestamp_ns, linux::LinuxRecorder};
+    use freedive::recording::{audio::timestamp_ns, linux::LinuxRecorder};
     use std::process::Command;
-    const MODE: &str = "DESKDIVE_TEST_FFMPEG";
+    const MODE: &str = "FREEDIVE_TEST_FFMPEG";
     let mut config = RecordingSettings::default();
     match std::env::var(MODE).as_deref() {
         Ok("missing") => {

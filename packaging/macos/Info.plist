@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>ru</string>
+    <key>CFBundleName</key>
+    <string>FreeDive</string>
+    <key>CFBundleDisplayName</key>
+    <string>FreeDive</string>
+    <key>CFBundleIdentifier</key>
+    <string>io.github.yopta-labs.freedive</string>
+    <key>CFBundleExecutable</key>
+    <string>FreeDiveLauncher</string>
+    <key>CFBundleIconFile</key>
+    <string>FreeDive.icns</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleShortVersionString</key>
+    <string>@VERSION@</string>
+    <key>CFBundleVersion</key>
+    <string>@VERSION@</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>11.0</string>
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.utilities</string>
+    <key>NSPrincipalClass</key>
+    <string>NSApplication</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>FreeDive использует микрофон для голосовых команд. Звук может передаваться выбранной модели.</string>
+    <key>NSScreenCaptureUsageDescription</key>
+    <string>FreeDive делает снимки экрана для выполнения команд и может передавать их выбранной модели.</string>
+    <key>NSAccessibilityUsageDescription</key>
+    <string>FreeDive использует универсальный доступ для управления мышью и клавиатурой по вашим командам.</string>
+    <key>NSInputMonitoringUsageDescription</key>
+    <string>FreeDive отслеживает действия мыши и клавиатуры, чтобы приостановить автоматическое управление.</string>
+</dict>
+</plist>

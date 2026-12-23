@@ -771,10 +771,6 @@ impl Live {
         let mut playback_tick = tokio::time::interval(Duration::from_millis(100));
         playback_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         'session: loop {
-            let next_frame = session
-                .pacer
-                .due_at(Instant::now())
-                .unwrap_or_else(Instant::now);
             let expired = session
                 .visual
                 .as_ref()
@@ -804,6 +800,10 @@ impl Live {
                     if open
                         && let Some(item) = tokio::task::unconstrained(input.next()).now_or_never()
                     {
+                        let next_frame = session
+                            .pacer
+                            .due_at(Instant::now())
+                            .unwrap_or_else(Instant::now);
                         session
                             .handle_input(
                                 &ctx,
@@ -858,6 +858,9 @@ impl Live {
             if session.visual.is_none() && !session.deferred_tools.is_empty() {
                 continue;
             }
+            // A tool result can promote a queued frame or discard it before we choose the next timer.
+            let pending_frame = session.pacer.due_at(Instant::now());
+            let next_frame = pending_frame.unwrap_or_else(Instant::now);
             // Resolving a throttled frame can be the last work before an idle
             // rotation. Offer the barrier before waiting for another packet.
             if open
@@ -949,6 +952,7 @@ impl Live {
             if open
                 && session.encoding.is_empty()
                 && ready_frame.is_none()
+                && pending_frame.is_some()
                 && Instant::now() >= next_frame
                 && session.latest.is_some()
                 && session.can_upload()
@@ -1051,7 +1055,8 @@ impl Live {
                         .await?;
                 }
                 _ = tokio::time::sleep_until(next_frame),
-                    if open && session.encoding.is_empty() && ready_frame.is_none() && session.latest.is_some() && session.can_upload() => {}
+                    if open && pending_frame.is_some() && session.encoding.is_empty() && ready_frame.is_none()
+                        && session.latest.is_some() && session.can_upload() => {}
             }
         }
     }

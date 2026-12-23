@@ -1,7 +1,7 @@
 #[path = "control_support.rs"]
 pub mod support;
 
-use deskdive::{
+use freedive::{
     control::*,
     desktop::*,
     models::{BrainEvent, BrainInput, ModelBundle, NoopDecider, Target, brain::MotorMode},
@@ -64,7 +64,7 @@ async fn bounded_opt_in_only() {
 async fn dry_run_previews_without_actuation() {
     let (io, h) = start(ExecutionMode::DryRun, true).await;
     let click = |x| ActionBlockStep::Click {
-        target: deskdive::models::Target::Point(NormPoint { x, y: 0.5 }),
+        target: freedive::models::Target::Point(NormPoint { x, y: 0.5 }),
         button: MouseButton::Left,
         count: 1,
     };
@@ -87,7 +87,7 @@ async fn dry_run_previews_without_actuation() {
     );
     assert!(matches!(
         previews[1].geometry,
-        deskdive::overlay::PreviewGeometry::Drag {
+        freedive::overlay::PreviewGeometry::Drag {
             from: (-20, _),
             to: (619, _)
         }
@@ -376,8 +376,8 @@ impl DesktopBackend for FaultDesktop {
     }
     fn preflight<'a>(
         &'a self,
-        target: &'a deskdive::desktop::TargetBinding,
-    ) -> BoxFuture<'a, deskdive::desktop::CheckResult> {
+        target: &'a freedive::desktop::TargetBinding,
+    ) -> BoxFuture<'a, freedive::desktop::CheckResult> {
         self.0.preflight(target)
     }
     fn observe(&self, request: CaptureRequest) -> BoxFuture<'_, Result<Observation, DesktopError>> {
@@ -644,7 +644,7 @@ async fn confirmed_keys_count_once_per_physical_approval() {
 
 #[tokio::test]
 async fn unconfirmed_step_aborts_block_after_counting_landed_click() {
-    use deskdive::models::{Check, Ctx, ModelError, Verdict, Verify};
+    use freedive::models::{Check, Ctx, ModelError, Verdict, Verify};
 
     struct Verification(Verdict);
     impl Verify for Verification {
@@ -688,7 +688,7 @@ async fn unconfirmed_step_aborts_block_after_counting_landed_click() {
         .await
         .unwrap();
         let click = ActionBlockStep::Click {
-            target: deskdive::models::Target::Query("Save".into()),
+            target: freedive::models::Target::Query("Save".into()),
             button: MouseButton::Left,
             count: 1,
         };
@@ -774,7 +774,7 @@ async fn brain_can_cancel_block_using_starting_observation_after_step_one() {
 
 mod still {
     use super::*;
-    use deskdive::{
+    use freedive::{
         i18n::MsgKey,
         overlay::{
             FakeOverlay, HudContext, NoopOverlay, Overlay, OverlayError, OverlayEvent, PillState,

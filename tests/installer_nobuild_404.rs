@@ -28,10 +28,10 @@ async fn install(home: &Path, target: &str) -> Output {
             "PATH",
             join_paths([home, Path::new("/usr/bin"), Path::new("/bin")]).unwrap(),
         )
-        .env("DESKDIVE_VERSION", "v0.4.2")
-        .env("DESKDIVE_INSTALL_DIR", home.join("bin"))
-        .env("DESKDIVE_BASE_URL", base)
-        .env("DESKDIVE_NO_BUILD", "1")
+        .env("FREEDIVE_VERSION", "v0.4.2")
+        .env("FREEDIVE_INSTALL_DIR", home.join("bin"))
+        .env("FREEDIVE_BASE_URL", base)
+        .env("FREEDIVE_NO_BUILD", "1")
         .kill_on_drop(true)
         .output();
     tokio::pin!(installer);
@@ -45,7 +45,7 @@ async fn install(home: &Path, target: &str) -> Output {
         assert_ne!(reader.read_line(&mut headers).await.unwrap(), 0);
     }
     assert!(
-        headers.starts_with(&format!("GET /release/deskdive-{target}.tar.gz ")),
+        headers.starts_with(&format!("GET /release/freedive-{target}.tar.gz ")),
         "{headers}"
     );
     socket
@@ -64,7 +64,7 @@ async fn no_build_on_archive_404_preserves_the_executable_without_running_cargo(
     let root = tempfile::tempdir().unwrap();
     let home = root.path();
     let bin = home.join("bin");
-    let installed = bin.join("deskdive");
+    let installed = bin.join("freedive");
     fs::create_dir(&bin).unwrap();
     fs::write(&installed, b"#!/bin/sh\necho original\n").unwrap();
     fs::set_permissions(&installed, fs::Permissions::from_mode(0o751)).unwrap();
@@ -92,7 +92,7 @@ async fn no_build_on_archive_404_preserves_the_executable_without_running_cargo(
         )),
         "{output:?}"
     );
-    assert!(!stderr.contains("Building DeskDive with Cargo"));
+    assert!(!stderr.contains("Building FreeDive with Cargo"));
     assert_eq!(fs::read(&installed).unwrap(), b"#!/bin/sh\necho original\n");
     let mode = fs::metadata(&installed).unwrap().permissions().mode();
     assert_eq!(mode & 0o7777, 0o751);

@@ -1,0 +1,90 @@
+{
+  "deskdive_default": {
+    "scenario": "virtual-2560x1440-to-1280x720-green-target-v1",
+    "pacing": "standard",
+    "hits": 50,
+    "samples": 50,
+    "observe": {
+      "p50_ms": 36.584,
+      "p95_ms": 76.651
+    },
+    "locate": {
+      "p50_ms": 0.622,
+      "p95_ms": 2.048
+    },
+    "click": {
+      "p50_ms": 265.374,
+      "p95_ms": 269.696
+    },
+    "total": {
+      "p50_ms": 300.957,
+      "p95_ms": 338.587
+    }
+  },
+  "freedive_default": {
+    "scenario": "virtual-2560x1440-to-1280x720-green-target-v1",
+    "pacing": "fast",
+    "hits": 50,
+    "samples": 50,
+    "observe": {
+      "p50_ms": 7.972,
+      "p95_ms": 10.305
+    },
+    "locate": {
+      "p50_ms": 0.597,
+      "p95_ms": 0.664
+    },
+    "click": {
+      "p50_ms": 85.996,
+      "p95_ms": 86.913
+    },
+    "total": {
+      "p50_ms": 94.671,
+      "p95_ms": 96.485
+    }
+  },
+  "deskdive_fast": {
+    "scenario": "virtual-2560x1440-to-1280x720-green-target-v1",
+    "pacing": "fast",
+    "hits": 50,
+    "samples": 50,
+    "observe": {
+      "p50_ms": 34.065,
+      "p95_ms": 37.69
+    },
+    "locate": {
+      "p50_ms": 0.605,
+      "p95_ms": 1.313
+    },
+    "click": {
+      "p50_ms": 85.945,
+      "p95_ms": 87.452
+    },
+    "total": {
+      "p50_ms": 120.982,
+      "p95_ms": 124.456
+    }
+  },
+  "freedive_standard": {
+    "scenario": "virtual-2560x1440-to-1280x720-green-target-v1",
+    "pacing": "standard",
+    "hits": 50,
+    "samples": 50,
+    "observe": {
+      "p50_ms": 12.702,
+      "p95_ms": 17.735
+    },
+    "locate": {
+      "p50_ms": 0.935,
+      "p95_ms": 1.263
+    },
+    "click": {
+      "p50_ms": 265.45,
+      "p95_ms": 267.853
+    },
+    "total": {
+      "p50_ms": 278.476,
+      "p95_ms": 285.735
+    }
+  }
+}

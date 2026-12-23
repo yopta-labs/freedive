@@ -236,7 +236,7 @@ pub fn install(
     tracing::subscriber::set_global_default(tracing_subscriber::registry().with(layer))
         .map_err(|_| InitError::AlreadyInstalled)?;
     std::panic::set_hook(Box::new(|_| {
-        tracing::error!(target: "deskdive::logging", parent: None, "process_panic");
+        tracing::error!(target: "freedive::logging", parent: None, "process_panic");
     }));
     Ok(guard)
 }
@@ -430,15 +430,15 @@ mod tests {
         assert!(guard.warning().is_none());
         let subscriber = tracing_subscriber::registry().with(layer);
         tracing::subscriber::with_default(subscriber, || {
-            tracing::warn!(target: "deskdive_other", "foreign");
+            tracing::warn!(target: "freedive_other", "foreign");
             tracing::trace!(target: "hyper::http", "foreign");
-            let span = tracing::info_span!(target: "deskdive::cli", "request", req=9, attempt=tracing::field::Empty);
+            let span = tracing::info_span!(target: "freedive::cli", "request", req=9, attempt=tracing::field::Empty);
             span.record("attempt", 4u64);
             let _entered = span.enter();
-            tracing::trace!(target: "deskdive::models", req=10, token="canary", "finished");
-            tracing::info!(target: "deskdive::host", "processed");
+            tracing::trace!(target: "freedive::models", req=10, token="canary", "finished");
+            tracing::info!(target: "freedive::host", "processed");
             guard.shutdown();
-            tracing::warn!(target: "deskdive::cli", "after shutdown");
+            tracing::warn!(target: "freedive::cli", "after shutdown");
         });
         let text = fs::read_to_string(&path).unwrap();
         assert!(!text.contains("canary"));
@@ -471,8 +471,8 @@ mod tests {
         let warning = guard.warning().unwrap();
         assert!(warning.contains("RUST_LOG") && !warning.contains("canary"));
         tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), || {
-            tracing::warn!(target: "deskdive::models", "off");
-            tracing::debug!(target: "deskdive::fluidity", "motion");
+            tracing::warn!(target: "freedive::models", "off");
+            tracing::debug!(target: "freedive::fluidity", "motion");
         });
         guard.shutdown();
         let lines = tail(&dir.path().join("daemon.log"), 10).unwrap();
@@ -483,7 +483,7 @@ mod tests {
     #[test]
     fn process_install_keeps_stdout_clean_and_excludes_panic_payloads() {
         // Isolate both process globals from the rest of the test harness.
-        const CHILD: &str = "DESKDIVE_TEST_LOG_SUBSCRIBER";
+        const CHILD: &str = "FREEDIVE_TEST_LOG_SUBSCRIBER";
         if std::env::var_os(CHILD).is_some() {
             let guard = install(
                 &LoggingSettings::default(),
@@ -492,8 +492,8 @@ mod tests {
             )
             .unwrap();
             assert!(guard.warning().is_none());
-            tracing::info!(target: "deskdive::cli", "below_threshold");
-            tracing::warn!(target: "deskdive::cli", "stderr_probe");
+            tracing::info!(target: "freedive::cli", "below_threshold");
+            tracing::warn!(target: "freedive::cli", "stderr_probe");
             let _ = std::panic::catch_unwind(|| panic!("private_payload"));
             let started = std::time::Instant::now();
             guard.shutdown();

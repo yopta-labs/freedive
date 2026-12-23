@@ -5,7 +5,8 @@ pub mod support;
 
 use std::{sync::Arc, time::Duration};
 
-use deskdive::{
+use fixture::{ctx, observation, profile};
+use freedive::{
     config::{AppConfig, EnvFileStore},
     control::{Action, Update},
     desktop::MouseButton,
@@ -15,7 +16,6 @@ use deskdive::{
         Verdict, VerifyFramesInput, decider,
     },
 };
-use fixture::{ctx, observation, profile};
 use futures::{StreamExt, TryStreamExt, stream};
 use serde_json::json;
 use tokio::{io::AsyncWriteExt, net::TcpListener, time::Instant};
@@ -122,7 +122,7 @@ async fn opencode_jev_keeps_prefix_and_named_text_without_uploading_frames() {
                 request
                     .headers
                     .to_lowercase()
-                    .contains("authorization: bearer deskdive")
+                    .contains("authorization: bearer freedive")
             );
             assert_eq!(request.body["model"], model);
             assert!(request.body.get("images").is_none());
@@ -213,7 +213,7 @@ async fn systemone_uses_ordered_images_and_typed_questions_without_guessing_cand
 
 #[tokio::test]
 async fn rerank_tracks_same_name_targets_on_the_full_frame_and_never_guesses() {
-    use deskdive::{
+    use freedive::{
         control::{ControlError, ResultMsg, start_control},
         desktop::{NormPoint, Primitive, Rect},
         models::motor,
@@ -485,9 +485,9 @@ async fn generative_routes_accept_rationales_and_use_their_own_image_and_auth_fo
         );
         let headers = request.headers.to_lowercase();
         let auth = match kind {
-            "anthropic" => "x-api-key: deskdive",
-            "gemini-http" => "x-goog-api-key: deskdive",
-            _ => "authorization: bearer deskdive",
+            "anthropic" => "x-api-key: freedive",
+            "gemini-http" => "x-goog-api-key: freedive",
+            _ => "authorization: bearer freedive",
         };
         assert!(headers.contains(auth));
         let body = &request.body;
@@ -679,8 +679,8 @@ fn generic_decisions_require_a_model_and_visual_routes_reject_text_only_jev() {
     ));
 }
 
-fn condition() -> deskdive::models::ConditionInput {
-    deskdive::models::ConditionInput {
+fn condition() -> freedive::models::ConditionInput {
+    freedive::models::ConditionInput {
         frame: observation(1).frame,
         condition: "Is the download complete?".into(),
     }
@@ -688,7 +688,7 @@ fn condition() -> deskdive::models::ConditionInput {
 
 #[tokio::test]
 async fn semantic_conditions_use_visual_predicates_or_report_uncertainty() {
-    use deskdive::models::{ConditionVerdict as V, Decider, LocalDecider};
+    use freedive::models::{ConditionVerdict as V, Decider, LocalDecider};
     assert!(matches!(
         LocalDecider::default()
             .assess_condition(ctx(), condition())
@@ -758,7 +758,7 @@ async fn semantic_conditions_use_visual_predicates_or_report_uncertainty() {
 
 #[tokio::test]
 async fn generative_conditions_send_one_frame_in_each_native_format() {
-    use deskdive::models::ConditionVerdict;
+    use freedive::models::ConditionVerdict;
     let text = r#"{"verdict":"no_match","reason":"Still downloading"}"#;
     for (kind, reply) in [
         (
@@ -798,7 +798,7 @@ async fn generative_conditions_send_one_frame_in_each_native_format() {
 
 #[tokio::test]
 async fn standard_shortcuts_need_valid_movement_or_positive_editable_focus() {
-    use deskdive::{control::ExecutionMode, desktop::NormPoint};
+    use freedive::{control::ExecutionMode, desktop::NormPoint};
     let (url, requests) = fixture::http(vec![json!({"verdict":"review"}); 3]).await;
     let d = routes(&url, "kind='openai-compat'\nmodel='local'", "", None)
         .unwrap()
@@ -848,7 +848,7 @@ async fn standard_shortcuts_need_valid_movement_or_positive_editable_focus() {
             RiskEscalation::Review
         );
     }
-    let strict = deskdive::models::Ctx {
+    let strict = freedive::models::Ctx {
         execution_mode: ExecutionMode::StepConfirm,
         ..ctx()
     };
@@ -861,7 +861,7 @@ async fn standard_shortcuts_need_valid_movement_or_positive_editable_focus() {
 
 #[tokio::test]
 async fn standard_text_admission_skips_a_stalled_check_only_with_fresh_editable_focus() {
-    use deskdive::{
+    use freedive::{
         control::{Envelope, ResultMsg, SessionState, start_control},
         desktop::{FakeDesktop, Primitive, WindowInfo},
         overlay::FakeOverlay,
@@ -952,13 +952,13 @@ async fn stalled_secondary_check_returns_review_and_stalled_condition_is_uncerta
     .unwrap();
     assert!(matches!(
         verdict,
-        Ok(deskdive::models::ConditionVerdict::Uncertain { .. })
+        Ok(freedive::models::ConditionVerdict::Uncertain { .. })
     ));
 }
 
 #[tokio::test]
 async fn m1_singleton_candidates_use_typed_score_and_resolved_target_skips_rerank() {
-    use deskdive::{
+    use freedive::{
         control::{ControlError, ResultMsg, start_control},
         desktop::NormPoint,
         models::GroundingCandidate,
@@ -1023,7 +1023,7 @@ async fn m1_singleton_candidates_use_typed_score_and_resolved_target_skips_reran
 
 #[tokio::test]
 async fn singleton_candidate_requires_valid_score_even_when_it_is_the_only_option() {
-    use deskdive::{
+    use freedive::{
         control::{ControlError, ResultMsg, start_control},
         desktop::{NormPoint, Primitive},
         models::GroundingCandidate,
@@ -1104,7 +1104,7 @@ async fn singleton_candidate_requires_valid_score_even_when_it_is_the_only_optio
 
 #[tokio::test]
 async fn singleton_candidate_score_timeout_never_dispatches() {
-    use deskdive::{
+    use freedive::{
         control::{ControlError, start_control},
         desktop::NormPoint,
         models::GroundingCandidate,

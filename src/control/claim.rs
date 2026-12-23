@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 /// Errors produced when acquiring a process-level desktop actuation claim.
 #[derive(Debug, thiserror::Error)]
 pub enum ClaimError {
-    #[error("Another acting DeskDive process already holds {0}")]
+    #[error("Another acting FreeDive process already holds {0}")]
     Busy(PathBuf),
     #[error("Failed to acquire desktop claim at {path}: {source}")]
     Io {

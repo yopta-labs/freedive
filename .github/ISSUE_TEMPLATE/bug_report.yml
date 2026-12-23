@@ -1,55 +1,42 @@
-name: Bug Report
-description: Report a crash, capture/audio issue, or model protocol failure in DeskDive
-title: "[Bug]: "
-labels: ["bug"]
+name: Сообщить об ошибке
+description: Сбой FreeDive, проблемы с вводом, захватом экрана, звуком или доступностью.
+labels: [bug]
 body:
   - type: markdown
     attributes:
       value: |
-        Please sanitize any API keys, private screen text, usernames, or local paths before submitting. For installation or routing setup help, please use [Discussions](https://github.com/lymvista/DeskDive/discussions).
+        Этот отчёт виден всем. Уберите ключи, личные данные, названия частных окон и адреса внутренних серверов.
+        Об уязвимости [сообщите приватно](https://github.com/yopta-labs/freedive/security/advisories/new).
   - type: input
     id: version
     attributes:
-      label: DeskDive version
-      description: Output of `deskdive --version` or release tag (e.g. `v0.5.0`)
-      placeholder: "0.5.0"
+      label: Версия FreeDive
+      description: Укажите вывод `freedive --version`, тег релиза или хеш коммита.
     validations:
       required: true
-  - type: dropdown
-    id: os
+  - type: input
+    id: system
     attributes:
-      label: Operating system & display session
-      options:
-        - Linux (X11)
-        - Linux (Wayland)
-        - Windows
-        - macOS
+      label: Операционная система и тип сеанса
+      placeholder: Например, Ubuntu 24.04, GNOME, Wayland
     validations:
       required: true
   - type: textarea
-    id: summary
+    id: steps
     attributes:
-      label: What happened?
-      description: Describe what you ran, what you expected, and what actually happened.
+      label: Как повторить ошибку?
+      description: Опишите действия по порядку. Для команд и настроек используйте вымышленные данные.
     validations:
       required: true
   - type: textarea
-    id: repro
+    id: result
     attributes:
-      label: Steps to reproduce
-      description: Minimal commands or TOML routing snippet (with no API keys or private hosts).
+      label: Что произошло и какого результата вы ожидали?
+      description: При проблемах с доступностью укажите терминал, масштаб или программу экранного доступа.
     validations:
       required: true
   - type: textarea
-    id: doctor
+    id: details
     attributes:
-      label: Sanitized `deskdive doctor --json` output
-      description: Run `deskdive doctor --json` (and optionally attach sanitized `deskdive daemon logs` or `--log warn,control=debug` output) and remove any private hostnames or paths if present.
-      render: json
-  - type: checkboxes
-    id: confirm
-    attributes:
-      label: Confirmation
-      options:
-        - label: I searched existing issues and Discussions, and stripped any API keys, private text, or local paths.
-          required: true
+      label: Что ещё поможет проверить ошибку?
+      description: Добавьте нужный фрагмент сообщения об ошибке. Снимок экрана и полный журнал необязательны.

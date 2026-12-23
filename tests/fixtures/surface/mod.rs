@@ -6,7 +6,7 @@ pub mod semantic;
 pub mod tap;
 
 use crate::support::{Harness, envelope};
-use deskdive::{
+use freedive::{
     config::AppConfig,
     control::{
         Action, ActionPacing, ControlConfig, ControlHandle, ExecutionMode, GrantOwner,
@@ -136,7 +136,7 @@ impl Rig {
             .then(|| Arc::new(tap::TapHud::default()));
         let server_overlay: Arc<dyn Overlay> = match &tap_hud {
             Some(hud) => hud.clone(),
-            None => Arc::new(deskdive::overlay::FakeOverlay::new()),
+            None => Arc::new(freedive::overlay::FakeOverlay::new()),
         };
         let mut server = DaemonServer::new_with_options(
             owner.clone(),
@@ -157,7 +157,7 @@ impl Rig {
         let endpoint = dir.path().join("run/accept.sock");
         #[cfg(windows)]
         let endpoint = std::path::PathBuf::from(format!(
-            r"\\.\pipe\deskdive-accept-{}",
+            r"\\.\pipe\freedive-accept-{}",
             uuid::Uuid::new_v4()
         ));
         let client = Arc::new(LocalIpcClient::new(endpoint));
@@ -245,7 +245,7 @@ impl Rig {
             .collect()
     }
 
-    pub async fn confirm(&self, review_id: u64) -> deskdive::control::ResultMsg {
+    pub async fn confirm(&self, review_id: u64) -> freedive::control::ResultMsg {
         let mut outcomes = self.owner.review_outcomes();
         self.io.confirm(review_id);
         let (id, result) = timeout(WAIT, outcomes.recv())
@@ -350,8 +350,8 @@ pub fn click_at(point: NormPoint) -> Update {
     })
 }
 
-pub fn key(key: &str) -> deskdive::desktop::InputKind {
-    deskdive::desktop::InputKind::Key {
+pub fn key(key: &str) -> freedive::desktop::InputKind {
+    freedive::desktop::InputKind::Key {
         key: key.into(),
         pressed: true,
     }

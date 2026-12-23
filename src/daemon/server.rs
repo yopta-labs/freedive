@@ -162,7 +162,7 @@ impl From<RecordingError> for IpcResponse {
 }
 
 impl DaemonServer {
-    /// Supply the absolute path of DeskDive's settings file, never a workspace path.
+    /// Supply the absolute path of FreeDive's settings file, never a workspace path.
     pub fn new(
         control: ControlHandle,
         overlay: Arc<dyn Overlay>,
@@ -1065,7 +1065,7 @@ mod tests {
         #[cfg(unix)]
         let endpoint = dir.path().join("run/test.sock");
         #[cfg(windows)]
-        let endpoint = PathBuf::from(format!(r"\\.\pipe\deskdive-{}", Uuid::new_v4()));
+        let endpoint = PathBuf::from(format!(r"\\.\pipe\freedive-{}", Uuid::new_v4()));
         let task = spawn_ipc_server(&endpoint, server.clone()).unwrap();
         let ipc = Arc::new(LocalIpcClient::new(endpoint));
         let host = IpcHost::new(ipc.clone());

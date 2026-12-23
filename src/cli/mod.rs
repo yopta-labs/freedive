@@ -24,13 +24,13 @@ fn parse_enum<T: serde::de::DeserializeOwned>(s: &str) -> Result<T, String> {
 }
 macro_rules! examples {
     ($($command:literal),+ $(,)?) => {
-        concat!("EXAMPLES", $("\n  deskdive ", $command,)+ "\n\nDocumentation  ", env!("CARGO_PKG_HOMEPAGE"))
+        concat!("EXAMPLES", $("\n  freedive ", $command,)+ "\n\nDocumentation  ", env!("CARGO_PKG_HOMEPAGE"))
     };
 }
 
 #[derive(Parser)]
-#[command(name="deskdive", version, color=clap::ColorChoice::Never, about = "Control your desktop with text or voice.",
-    after_help = examples!("doctor", "run --text-only", "mcp --print-config"))]
+#[command(name="freedive", version, color=clap::ColorChoice::Never, about = "Control your desktop with text or voice.",
+    after_help = examples!("latency", "connect freehand", "run --text-only"))]
 pub struct Cli {
     #[arg(long, global = true)]
     /// Emit one machine-readable JSON result.
@@ -125,13 +125,16 @@ pub enum Command {
         #[command(subcommand)]
         action: Option<UplinkCommand>,
     },
-    /// Register DeskDive with a host.
+    /// Register FreeDive with a host.
     Connect {
         host: HostKind,
+        /// Report whether this executable is registered. Do not edit the host configuration.
+        #[arg(long)]
+        check: bool,
         #[arg(long)]
         host_config: Option<PathBuf>,
     },
-    /// Remove the DeskDive registration.
+    /// Remove the FreeDive registration.
     Disconnect {
         host: HostKind,
         #[arg(long)]
@@ -153,10 +156,13 @@ pub enum Command {
     ///
     /// With no configuration file, voice uses Gemini Live when available.
     /// Typed sessions prefer DeepSeek. Set GEMINI_API_KEY or DEEPSEEK_API_KEY
-    /// in your environment or ~/.config/deskdive/env. The selected model
+    /// in your environment or ~/.config/freedive/env. The selected model
     /// receives your commands and screen captures when a display is connected.
     #[command(after_help = examples!("run", "run --text-only --prompt \"Describe the active window.\""))]
     Run {
+        /// Conversation only. Do not attach to a daemon or enable screen capture or input.
+        #[arg(long, requires = "headless")]
+        no_desktop: bool,
         /// Start with this command.
         #[arg(long, value_name = "TEXT")]
         prompt: Option<String>,
@@ -171,7 +177,7 @@ pub enum Command {
         headless: bool,
     },
     /// Check the desktop, audio tools, local workers and model configuration.
-    #[command(after_help = examples!("doctor --all-routes", "doctor --json | jq .", "doctor --config deskdive.example.toml"))]
+    #[command(after_help = examples!("doctor --all-routes", "doctor --json | jq .", "doctor --config freedive.example.toml"))]
     Doctor {
         /// Request an authenticated realtime handshake instead of the public probe.
         #[arg(long)]
@@ -179,6 +185,15 @@ pub enum Command {
         /// Check inactive providers, audio tools, and local GPU workers in addition to active routes.
         #[arg(long)]
         all_routes: bool,
+    },
+    /// Time the local observation and click loop on a virtual screen. No display or model required.
+    #[command(after_help = examples!("latency", "latency --samples 50 --json", "latency --pacing standard"))]
+    Latency {
+        #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u32).range(1..=1000))]
+        samples: u32,
+        /// Override the application default with fast, standard or calm.
+        #[arg(long, value_parser = parse_enum::<crate::control::ActionPacing>)]
+        pacing: Option<crate::control::ActionPacing>,
     },
     /// Measure capture and selected models. Writes JSONL, JSON and CSV reports.
     #[command(after_help = examples!("bench --output runs/local", "bench --output runs/local --json | jq ."))]
@@ -191,8 +206,14 @@ pub enum Command {
         gui: bool,
     },
     /// Serve desktop tools over line-delimited JSON-RPC on standard I/O.
-    #[command(after_help = examples!("mcp --print-config", "mcp --headless", "mcp --config deskdive.example.toml"))]
+    #[command(after_help = examples!("mcp --print-config", "mcp --headless", "mcp --config freedive.example.toml"))]
     Mcp {
+        /// Expose discovery without a desktop, a capture device or a daemon connection.
+        #[arg(long, requires = "headless", conflicts_with = "print_config")]
+        no_desktop: bool,
+        /// Use only the running daemon. List tools offline and never open a second desktop.
+        #[arg(long, conflicts_with_all = ["headless", "print_config"])]
+        resident: bool,
         /// Print an OpenCode stdio server configuration and exit.
         #[arg(long)]
         print_config: bool,
@@ -204,7 +225,7 @@ pub enum Command {
     #[cfg(all(target_os = "linux", feature = "wayland"))]
     #[command(after_help = examples!("register", "register --overwrite"))]
     Register {
-        /// Update an existing deskdive.desktop entry instead of refusing.
+        /// Update an existing freedive.desktop entry instead of refusing.
         #[arg(long)]
         overwrite: bool,
     },
@@ -399,7 +420,7 @@ pub fn bare_command() -> Result<Command, ExitStatusCode> {
     match decide_bare_launch(io::stdin().is_terminal(), io::stdout().is_terminal()) {
         BareLaunchAction::Ui => Ok(Command::Ui),
         BareLaunchAction::Usage => {
-            eprintln!("usage: deskdive <command> [options] (see --help)");
+            eprintln!("usage: freedive <command> [options] (see --help)");
             Err(ExitStatusCode::Usage)
         }
     }

@@ -24,9 +24,9 @@ async fn regular_file_as_install_dir_is_preserved_before_any_download() {
         .env_clear()
         .env("HOME", home)
         .env("PATH", "/usr/bin:/bin")
-        .env("DESKDIVE_INSTALL_DIR", &blocked)
-        .env("DESKDIVE_BASE_URL", base)
-        .env("DESKDIVE_NO_BUILD", "1")
+        .env("FREEDIVE_INSTALL_DIR", &blocked)
+        .env("FREEDIVE_BASE_URL", base)
+        .env("FREEDIVE_NO_BUILD", "1")
         .kill_on_drop(true)
         .output();
     let output = tokio::select! {

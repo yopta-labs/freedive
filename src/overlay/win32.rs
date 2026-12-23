@@ -40,7 +40,7 @@ use crate::desktop::win32::{
     is_own_input, reserve_clean_capture, take_overlay_press, take_overlay_wheel,
 };
 
-const CLASS: PCWSTR = w!("DeskDive.Layer");
+const CLASS: PCWSTR = w!("FreeDive.Layer");
 
 fn backend(error: io::Error) -> OverlayError {
     OverlayError::Backend(error.to_string())

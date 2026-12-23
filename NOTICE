@@ -1,3 +1,16 @@
+FreeDive
+Copyright 2026 FreeDive contributors
+https://github.com/yopta-labs/freedive
+
+FreeDive is based on DeskDive, copyright 2026 DeskDive contributors,
+revision 0baa3fe55e14b1707b11973ef3cca96ea41c6b5a.
+https://github.com/lymvista/DeskDive
+
+The original source history and MIT OR Apache-2.0 licensing are retained.
+FreeDive changes include desktop pacing and frame processing, native
+helper launching, isolated configuration, Freehand integration, measurement
+tools and macOS packaging. Original credits follow.
+
 DeskDive
 
 Design and protocol credits

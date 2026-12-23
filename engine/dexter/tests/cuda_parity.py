@@ -9,8 +9,8 @@ from dexter_model.episode import decode_jpeg_chw, format_task_prompt
 from dexter_model.inference import move_to_device
 from dexter_server.session import decide_step_status
 
-from deskdive_dexter.capture import Capture, CaptureRing
-from deskdive_dexter.model import load_engine
+from freedive_dexter.capture import Capture, CaptureRing
+from freedive_dexter.model import load_engine
 
 
 @torch.inference_mode()

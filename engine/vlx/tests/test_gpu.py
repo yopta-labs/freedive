@@ -23,7 +23,7 @@ def worker(gpu_env):
         revision="722d3d681936bdd8c662fde74d673a9407034d73",
         local_files_only=True,
     )
-    cmd = [sys.executable, "-m", "deskdive_vlx", "--model-dir", model, "--device", "cuda:0"]
+    cmd = [sys.executable, "-m", "freedive_vlx", "--model-dir", model, "--device", "cuda:0"]
     with (
         subprocess.Popen(cmd, cwd=ROOT, env=gpu_env) as process,
         httpx.Client(base_url="http://127.0.0.1:8000", trust_env=False, timeout=360) as client,

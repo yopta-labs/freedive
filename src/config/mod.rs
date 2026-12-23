@@ -29,7 +29,7 @@ pub use memory::{
 pub use policy::{ExternalPolicy, PolicySettings};
 
 pub fn default_config_dir() -> Option<PathBuf> {
-    std::env::home_dir().map(|home| home.join(".config").join("deskdive"))
+    std::env::home_dir().map(|home| home.join(".config").join("freedive"))
 }
 
 // These names are single directory entries on every supported platform.
@@ -430,7 +430,7 @@ impl Default for ControlSettings {
             wayland_restore_token: false,
             wayland_input: false,
             execution_mode: ExecutionMode::default(),
-            pacing: ActionPacing::default(),
+            pacing: ActionPacing::Fast,
             wake_enabled: false,
             wake_words: Vec::new(),
             early_asr_ms: 250,

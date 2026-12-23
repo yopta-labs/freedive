@@ -102,7 +102,7 @@ pub trait UplinkAdaptor: Send + Sync {
 }
 
 /// Validate public, editable fields again at the point of use. No shell,
-/// package installation or executable discovery is done by DeskDive.
+/// package installation or executable discovery is done by FreeDive.
 pub fn from_config(config: &UplinkConfig) -> io::Result<Arc<dyn UplinkAdaptor>> {
     if !config.enabled {
         return Err(io::ErrorKind::PermissionDenied.into());

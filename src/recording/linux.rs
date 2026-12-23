@@ -64,7 +64,7 @@ fn display(settings: &RecordingSettings) -> Result<String> {
     if !settings.include_hud {
         return Err(RecordingError::new(
             Code::CleanUnsupported,
-            "Linux desktop capture cannot reliably exclude the DeskDive HUD",
+            "Linux desktop capture cannot reliably exclude the FreeDive HUD",
         ));
     }
     if env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())

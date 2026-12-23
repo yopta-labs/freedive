@@ -1,31 +1,33 @@
 # Linux Wayland and X11 Guide
 
-On Linux, DeskDive detects your display server automatically and verifies that it answers, so a Wayland desktop that also exposes XWayland is recognized accurately. Run `deskdive doctor --json` to inspect the active backend and fix commands.
+> Справка адаптирована из [DeskDive](https://github.com/lymvista/DeskDive/tree/0baa3fe55e14b1707b11973ef3cca96ea41c6b5a/docs). Актуальная установка и проверенные возможности FreeDive описаны в [README](../README.md).
 
-## Wayland is built into official Linux releases
+On Linux, FreeDive detects your display server automatically and verifies that it answers, so a Wayland desktop that also exposes XWayland is recognized accurately. Run `freedive doctor --json` to inspect the active backend and fix commands.
 
-Official Linux release archives (`x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu`, `GLIBC 2.39` baseline on Ubuntu 24.04) are compiled with `--features wayland`. When building from source, pass the feature flag explicitly:
+## Сборка с поддержкой Wayland
+
+Соберите программу из исходного кода с параметром `--features wayland`.
 
 ```sh
-cargo install --locked --features wayland --git https://github.com/lymvista/DeskDive
+cargo install --locked --features wayland --git https://github.com/yopta-labs/freedive
 ```
 
 If you build with `--no-default-features` (without `tray` or `wayland`), zero `zbus` / D-Bus crates are linked in.
 
 ## Session selection
 
-In ambiguous cases (such as nested compositors), an interactive terminal asks once and remembers your choice. In non-interactive contexts (pipes or `deskdive mcp`), DeskDive follows the declared session automatically.
+In ambiguous cases (such as nested compositors), an interactive terminal asks once and remembers your choice. In non-interactive contexts (pipes or `freedive mcp`), FreeDive follows the declared session automatically.
 
 ```sh
-deskdive run --session wayland                  # choose explicitly (also: --session x11)
-DESKDIVE_SESSION=x11 deskdive run               # override from environment
-deskdive run --forget-session                   # clear a remembered choice
-deskdive mcp --print-config --session wayland   # keep --session in the printed MCP command
+freedive run --session wayland                  # choose explicitly (also: --session x11)
+FREEDIVE_SESSION=x11 freedive run               # override from environment
+freedive run --forget-session                   # clear a remembered choice
+freedive mcp --print-config --session wayland   # keep --session in the printed MCP command
 ```
 
-## Compositor matrix (`v0.5.0`)
+## Compositor matrix from DeskDive
 
-Verified offline in container sessions invoked explicitly with `--session wayland`:
+Ниже приведены результаты авторов DeskDive для сеансов с `--session wayland`. Проверку FreeDive в этих окружениях ещё предстоит провести.
 
 | Compositor | Screen capture & HUD | `daemon status --json` highlights | Honest boundary |
 | --- | --- | --- | --- |
@@ -34,7 +36,7 @@ Verified offline in container sessions invoked explicitly with `--session waylan
 | **GNOME Shell 46.0** | `xdg-desktop-portal` ScreenCast (opened lazily when capture is requested) | `protocol_version: 2`, `hud_visible: false`, `confirmation_available: false` | No `wlr-layer-shell` overlay on GNOME; input injection `ok: false`; Frame Tap sharing is not available when `hud_visible` is `false` |
 | **Hyprland (wlroots)** | `grim` with `hyprctl` output geometry and focused-window metadata (observation only) | `wlr-layer-shell` | Nested llvmpipe container lacks a usable output; physical-GPU reports welcome |
 
-On Linux without `ffmpeg` on `PATH`, `deskdive record start --json` returns `error: "no_ffmpeg"` with an explicit install hint.
+On Linux without `ffmpeg` on `PATH`, `freedive record start --json` returns `error: "no_ffmpeg"` with an explicit install hint.
 
 ## App-exclusion coverage, AT-SPI2, and Hold disclosure
 
@@ -49,7 +51,7 @@ On Linux without `ffmpeg` on `PATH`, `deskdive record start --json` returns `err
 
 ## KDE Plasma registration
 
-Run `deskdive register` once (or `deskdive register --overwrite` to update an existing entry while keeping unrelated keys) so KWin authorizes `ScreenShot2` in `~/.local/share/applications/deskdive.desktop`. `deskdive doctor` checks whether the entry is present without modifying it.
+Run `freedive register` once (or `freedive register --overwrite` to update an existing entry while keeping unrelated keys) so KWin authorizes `ScreenShot2` in `~/.local/share/applications/freedive.desktop`. `freedive doctor` checks whether the entry is present without modifying it.
 
 ## Stage 3 and Stage 4 gating on native Wayland
 

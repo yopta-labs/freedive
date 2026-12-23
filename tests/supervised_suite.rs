@@ -1,4 +1,4 @@
-use deskdive::subprocess::{
+use freedive::subprocess::{
     ADAPTER_STARTUP_TIMEOUT, HelperConfig, HelperError, HelperKind, OsSupervisor,
     STATELESS_TIMEOUT, Supervisor, TEARDOWN_GRACE,
 };
@@ -43,7 +43,7 @@ async fn helper_deadlines_and_cancelled_launches_preserve_the_public_contract() 
 #[cfg(unix)]
 mod unix {
     use super::*;
-    use deskdive::subprocess::Helper;
+    use freedive::subprocess::Helper;
     use std::{io, process::Command};
     use tokio::time::{Instant, sleep, timeout};
 
@@ -66,7 +66,7 @@ mod unix {
     #[tokio::test]
     async fn minimal_environment_is_specific_to_each_helper_kind() {
         const TEST: &str = "unix::minimal_environment_is_specific_to_each_helper_kind";
-        const CHILD: &str = "DESKDIVE_SUPERVISED_ENV_FIXTURE";
+        const CHILD: &str = "FREEDIVE_SUPERVISED_ENV_FIXTURE";
         const DISPLAY_VARS: [&str; 5] = [
             "DISPLAY",
             "XAUTHORITY",
@@ -104,7 +104,7 @@ mod unix {
         let script = r#"
             actual="${DISPLAY-unset}|${XAUTHORITY-unset}|${XDG_RUNTIME_DIR-unset}|${WAYLAND_DISPLAY-unset}|${DBUS_SESSION_BUS_ADDRESS-unset}"
             if [ "$actual" = "$1" ] && [ "$2" = 'literal $(echo expanded)' ] &&
-                [ "${DESKDIVE_SUPERVISED_ENV_FIXTURE-unset}" = unset ] &&
+                [ "${FREEDIVE_SUPERVISED_ENV_FIXTURE-unset}" = unset ] &&
                 [ "${OPENAI_API_KEY-unset}" = unset ] && [ "${HTTPS_PROXY-unset}" = unset ] &&
                 [ "${SSH_AUTH_SOCK-unset}" = unset ] && [ "${HOME-unset}" = unset ] &&
                 [ "${SystemRoot-unset}" = unset ] && [ "${PATH-unset}" != seed ]; then
@@ -216,7 +216,7 @@ mod unix {
     #[tokio::test]
     async fn final_shutdown_waits_for_supervised_termination() {
         // Keep the process-wide shutdown isolated from other helper tests.
-        const CHILD: &str = "DESKDIVE_TEST_SUPERVISOR_EXIT";
+        const CHILD: &str = "FREEDIVE_TEST_SUPERVISOR_EXIT";
         if std::env::var_os(CHILD).is_none() {
             let out = Command::new(std::env::current_exe().unwrap())
                 .env(CHILD, "1")
@@ -244,7 +244,7 @@ mod unix {
             .parse()
             .unwrap();
         let start = Instant::now();
-        deskdive::subprocess::shutdown();
+        freedive::subprocess::shutdown();
         assert!(gone(pid, false));
         assert!(start.elapsed() < Duration::from_secs(1));
     }

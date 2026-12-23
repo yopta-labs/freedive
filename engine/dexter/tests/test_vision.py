@@ -4,7 +4,7 @@ import torch
 from dexter_model.episode import NativeFrameSpec, decode_jpeg_chw
 from PIL import Image
 
-from deskdive_dexter.vision import VisionCache, stage, vision_block
+from freedive_dexter.vision import VisionCache, stage, vision_block
 
 SPEC = NativeFrameSpec(
     factor=8, min_pixels=64, max_pixels=4096, fovea_crop_px=16, fovea_render_px=32

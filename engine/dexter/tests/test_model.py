@@ -16,8 +16,8 @@ from tokenizers import Tokenizer, models, pre_tokenizers
 from transformers import AutoConfig, AutoProcessor, AutoTokenizer, PreTrainedTokenizerFast
 from transformers.models.qwen3_5.configuration_qwen3_5 import Qwen3_5Config
 
-from deskdive_dexter.capture import Capture, CaptureRing
-from deskdive_dexter.model import Dexter, validate_checkpoint
+from freedive_dexter.capture import Capture, CaptureRing
+from freedive_dexter.model import Dexter, validate_checkpoint
 
 
 @pytest.fixture(scope="module")

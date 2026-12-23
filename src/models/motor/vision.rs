@@ -1,6 +1,6 @@
 //! Shared HTTP and image handling for the two visual model roles.
 use base64::{Engine, engine::general_purpose::STANDARD};
-use image::{ImageEncoder, RgbaImage, codecs::png::PngEncoder, imageops};
+use image::{ImageEncoder, RgbaImage, codecs::png::PngEncoder};
 use serde_json::{Value, json};
 
 use crate::models::{
@@ -199,13 +199,7 @@ pub fn png_url(frame: &RgbaImage, limit: u32) -> Result<(String, (u32, u32)), Mo
     let edge = frame.width().max(frame.height());
     let resized;
     let frame = if edge > limit {
-        let scale = |n| (f64::from(n) * f64::from(limit) / f64::from(edge)).round() as u32;
-        resized = imageops::resize(
-            frame,
-            scale(frame.width()).max(1),
-            scale(frame.height()).max(1),
-            imageops::FilterType::Triangle,
-        );
+        resized = crate::resize::fit(frame, limit, limit);
         &resized
     } else {
         frame

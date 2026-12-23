@@ -1,6 +1,8 @@
 # Session Events Stream (Schema `1`)
 
-DeskDive provides an optional, default-off, read-only ring buffer of structural session facts (`[session_events] enabled = true`). It lets local monitors, tests, and host tools observe execution lineage without capturing screen pixels, commands, or sensitive input.
+> Справка адаптирована из [DeskDive](https://github.com/lymvista/DeskDive/tree/0baa3fe55e14b1707b11973ef3cca96ea41c6b5a/docs). Актуальная установка и проверенные возможности FreeDive описаны в [README](../README.md).
+
+FreeDive provides an optional, default-off, read-only ring buffer of structural session facts (`[session_events] enabled = true`). It lets local monitors, tests, and host tools observe execution lineage without capturing screen pixels, commands, or sensitive input.
 
 ## 1. Envelope and serialization
 
@@ -63,21 +65,21 @@ The event stream omits by construction:
 
 ## 5. Reading events from the CLI or IPC
 
-Enable collection in `deskdive.toml`:
+Enable collection in `freedive.toml`:
 
 ```toml
 [session_events]
 enabled = true
 ```
 
-Stream events from the running daemon with `deskdive events`:
+Stream events from the running daemon with `freedive events`:
 
 ```sh
 # Start from sequence 0
-deskdive events --jsonl --after 0
+freedive events --jsonl --after 0
 
 # Continue from the last seen stamp.sequence
-deskdive events --jsonl --after 42
+freedive events --jsonl --after 42
 ```
 
 Programmatic IPC v2 clients call `ExternalRequest::ReadSessionEvents { client, after }` and advance their cursor to the final event's `stamp.sequence`.

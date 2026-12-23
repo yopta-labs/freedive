@@ -3,7 +3,7 @@
 //! while continuing to pass audio, tool results and cancellation to the real
 //! dialect implementation.
 use super::WAIT;
-use deskdive::{
+use freedive::{
     config::{AppConfig, CredentialsStore, ProviderConfig, SecretSource, SecretValue},
     control::{ActionPacing, ExecutionMode},
     models::{
@@ -77,14 +77,14 @@ impl Peer {
                 "gemini",
                 "gemini-live",
                 "gemini-4-live",
-                "api_key_env='DESKDIVE_LOOPBACK_FAKE_KEY'",
+                "api_key_env='FREEDIVE_LOOPBACK_FAKE_KEY'",
             ),
             Dialect::OpenAi => ("vllm-omni", "openai-realtime", "vision", ""),
             Dialect::Qwen => (
                 "qwen",
                 "dashscope-realtime",
                 "qwen3.8-omni-flash-realtime",
-                "api_key_env='DESKDIVE_LOOPBACK_FAKE_KEY'",
+                "api_key_env='FREEDIVE_LOOPBACK_FAKE_KEY'",
             ),
         };
         let mut app = AppConfig::from_toml_str(&format!(
@@ -250,7 +250,7 @@ impl Brain for BrainTap {
     fn supports_pointing(&self) -> bool {
         self.inner.supports_pointing()
     }
-    fn usage(&self) -> deskdive::models::brain::Usage {
+    fn usage(&self) -> freedive::models::brain::Usage {
         self.inner.usage()
     }
     fn check_memory_reload(&self) -> Result<(), ModelError> {

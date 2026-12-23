@@ -87,8 +87,7 @@ async fn encode(frame: Arc<RgbaImage>, limit: u32, max_bytes: usize) -> Result<S
         }
         let mut rgb = if width.max(height) > limit {
             let (new_w, new_h) = fit_dimensions(width, height, limit);
-            let resized =
-                image::imageops::resize(frame.as_ref(), new_w, new_h, FilterType::Triangle);
+            let resized = crate::resize::screen(frame.as_ref(), new_w, new_h);
             rgba_to_rgb(&resized)
         } else {
             rgba_to_rgb(frame.as_ref())
@@ -138,7 +137,7 @@ mod tests {
     use image::DynamicImage;
 
     #[tokio::test]
-    async fn jpeg_encoding_matches_dynamic_image_reference_for_shared_frames() {
+    async fn jpeg_encoding_preserves_resized_shared_frames() {
         for ((w, h), limit) in [
             ((1920, 1080), 1024),
             ((1080, 1920), 1024),
@@ -159,13 +158,26 @@ mod tests {
 
             let actual = jpeg(Arc::clone(&shared), limit).await.unwrap();
 
-            let dyn_img = DynamicImage::ImageRgba8(Arc::unwrap_or_clone(shared));
-            let dyn_img = if dyn_img.width().max(dyn_img.height()) > limit {
-                dyn_img.resize(limit, limit, FilterType::Triangle)
+            let raw = if w.max(h) > limit {
+                let resized = crate::resize::fit(&shared, limit, limit);
+                let reference = image::imageops::resize(
+                    shared.as_ref(),
+                    resized.width(),
+                    resized.height(),
+                    FilterType::Triangle,
+                );
+                assert!(
+                    resized
+                        .as_raw()
+                        .iter()
+                        .zip(reference.as_raw())
+                        .all(|(a, b)| a.abs_diff(*b) <= 2)
+                );
+                resized
             } else {
-                dyn_img
+                Arc::unwrap_or_clone(shared)
             };
-            let rgb = dyn_img.into_rgb8();
+            let rgb = DynamicImage::ImageRgba8(raw).into_rgb8();
             let mut ref_bytes = Vec::new();
             JpegEncoder::new_with_quality(&mut ref_bytes, 85)
                 .encode_image(&rgb)

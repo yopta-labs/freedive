@@ -453,7 +453,7 @@ impl Dispatcher<'_> {
                 Ok(json!({
                     "protocolVersion":version,
                     "capabilities":{"tools":{"listChanged":false}},
-                    "serverInfo":{"name":"deskdive","version":env!("CARGO_PKG_VERSION")}
+                    "serverInfo":{"name":"freedive","version":env!("CARGO_PKG_VERSION")}
                 }))
             }
             "ping" => Ok(json!({})),
@@ -680,6 +680,17 @@ fn blocked(state: SessionState) -> Value {
 
 fn host_error(err: HostError) -> Value {
     match err {
+        HostError::Io(ref e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+            ) =>
+        {
+            error(
+                -32000,
+                "FreeDive daemon is offline. Start it with freedive daemon start.",
+            )
+        }
         HostError::Busy(owner) => control_error(ControlError::Busy(owner)),
         HostError::Blocked(state) => blocked(state),
         HostError::Invalid(message) => error(-32602, message),

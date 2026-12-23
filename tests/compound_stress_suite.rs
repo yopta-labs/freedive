@@ -7,7 +7,7 @@ pub mod grounding;
 #[path = "control_support.rs"]
 pub mod support;
 
-use deskdive::{
+use freedive::{
     control::{ControlHandle, PauseCause, SessionState},
     desktop::{InputEvent, InputKind, InputSource},
 };
@@ -148,7 +148,7 @@ async fn jitter_opposition_expiry_wrap_and_backlog() {
 
 #[tokio::test(start_paused = true)]
 async fn motion_resets_on_pause_resume_and_physical_f8() {
-    use deskdive::{
+    use freedive::{
         control::start_control,
         desktop::FakeDesktop,
         models::{
@@ -202,7 +202,7 @@ async fn motion_resets_on_pause_resume_and_physical_f8() {
     sender
         .unbounded_send(BrainEvent::FrameDelivery {
             epoch,
-            delivery: deskdive::frame::FrameDelivery::Sent(frame.observation_id),
+            delivery: freedive::frame::FrameDelivery::Sent(frame.observation_id),
         })
         .unwrap();
     let mut events = owner.events().await.unwrap();
@@ -235,7 +235,7 @@ async fn motion_resets_on_pause_resume_and_physical_f8() {
 
 #[tokio::test(start_paused = true)]
 async fn review_allows_motion_until_acceptance_then_both_rechecks_relinquish() {
-    use deskdive::control::{Action, GrantOwner, Update};
+    use freedive::control::{Action, GrantOwner, Update};
     use std::sync::atomic::Ordering;
     for capture in 1..=2 {
         let io = Arc::new(Harness::default());
@@ -311,7 +311,7 @@ async fn log_flood_and_storage() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn sigkill_recovery_queue() {
-    use deskdive::{
+    use freedive::{
         control::{HeldGroup, HeldKeys, HoldSpec},
         daemon::{DaemonIpc, IpcRequest, IpcResponse, LocalIpcClient},
         host::{
@@ -411,16 +411,16 @@ async fn sigkill_recovery_queue() {
     let mut leaks = 0;
     for round in 1..=5 {
         let home = tempfile::tempdir_in("/tmp").unwrap();
-        let config = home.path().join(".config/deskdive");
+        let config = home.path().join(".config/freedive");
         fs::create_dir_all(&config).unwrap();
         fs::write(
-            config.join("deskdive.toml"),
+            config.join("freedive.toml"),
             "version=1\n[routing]\nspeech='disabled'\n[control]\nmax_hold_ms=1000\n[logging]\nmax_file_bytes=0\n",
         ).unwrap();
-        let socket = config.join("run/deskdive.sock");
+        let socket = config.join("run/freedive.sock");
         let client = Arc::new(LocalIpcClient::new(&socket));
         let daemon = || {
-            let mut cmd = Command::new(env!("CARGO_BIN_EXE_deskdive"));
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_freedive"));
             cmd.env_clear()
                 .env("PATH", std::env::var_os("PATH").unwrap())
                 .env("HOME", home.path())
@@ -454,7 +454,7 @@ async fn sigkill_recovery_queue() {
         };
         assert_eq!(state(), clean);
         let (mut process, host, first) = start().await;
-        let lock = fs::File::open(config.join("run/deskdive.sock.lock")).unwrap();
+        let lock = fs::File::open(config.join("run/freedive.sock.lock")).unwrap();
         let runtime = fs::File::open(config.join("run/runtime.lock")).unwrap();
         let inode = socket.metadata().unwrap().ino();
         for f in [&lock, &runtime] {

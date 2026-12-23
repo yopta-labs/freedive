@@ -26,7 +26,7 @@ fn json_edits_replace_atomically_and_preserve_bom_mode_and_other_settings() {
         };
         original["env"] = json!({"OPENAI_BASE_URL":"https://private.invalid/v1"});
         let mut registered = original.clone();
-        registered.pointer_mut(servers).unwrap()["deskdive"] = entry;
+        registered.pointer_mut(servers).unwrap()["freedive"] = entry;
 
         for prefix in ["\u{feff}", ""] {
             fs::write(&path, format!("{prefix}{original}")).unwrap();
@@ -88,11 +88,11 @@ fn same_named_wrapper_is_never_overwritten_or_removed() {
     let path = dir.path().join("config");
     let exe = env::current_exe().unwrap();
     let wrapper = dir.path().join(exe.file_name().unwrap());
-    let standard = json!({"mcpServers":{"deskdive":{"command":wrapper,"args":["mcp"]}}});
+    let standard = json!({"mcpServers":{"freedive":{"command":wrapper,"args":["mcp"]}}});
     let opencode =
-        json!({"mcp":{"servers":{"deskdive":{"type":"local","command":[wrapper,"mcp"]}}}});
+        json!({"mcp":{"servers":{"freedive":{"type":"local","command":[wrapper,"mcp"]}}}});
     let codex = format!(
-        "[mcp_servers.deskdive]\ncommand = {}\nargs = ['mcp']\n",
+        "[mcp_servers.freedive]\ncommand = {}\nargs = ['mcp']\n",
         json!(wrapper)
     );
     for (host, raw) in [
@@ -118,7 +118,7 @@ fn codex_round_trip_preserves_custom_server_and_base_url() {
     let saved = fs::read_to_string(&path).unwrap();
     let config: toml::Value = toml::from_str(&saved).unwrap();
     assert_eq!(
-        config["mcp_servers"]["deskdive"]["command"].as_str(),
+        config["mcp_servers"]["freedive"]["command"].as_str(),
         exe.to_str()
     );
     assert!(saved.starts_with(raw));
@@ -219,7 +219,7 @@ fn copilot_managed_check_is_exact() {
     v["type"] = json!("http");
     assert!(!is_managed_copilot(&v));
     let mut v = base.clone();
-    v["command"] = json!("deskdive");
+    v["command"] = json!("freedive");
     assert!(!is_managed_copilot(&v));
     let mut v = base.clone();
     v["command"] = json!(abs("other-exe").to_str().unwrap());

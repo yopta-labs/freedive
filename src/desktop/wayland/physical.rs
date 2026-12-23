@@ -33,7 +33,7 @@ fn source(input: &Path, bus: &str, name: &str) -> Option<InterventionSource> {
         "synthetic",
         "echo",
         "loopback",
-        "deskdive",
+        "freedive",
     ];
     if name.is_empty() || echoes.iter().any(|marker| name.contains(marker)) {
         return None;
@@ -611,7 +611,7 @@ mod tests {
         );
         assert_eq!(source(usb, "0006", "USB Keyboard"), None);
         assert_eq!(source(usb, "", "USB Keyboard"), None);
-        for name in ["Virtual Keyboard", "DeskDive Echo", "uinput", "Loopback"] {
+        for name in ["Virtual Keyboard", "FreeDive Echo", "uinput", "Loopback"] {
             assert_eq!(source(usb, "0003", name), None);
         }
         for path in [

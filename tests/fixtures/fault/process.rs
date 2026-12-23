@@ -7,7 +7,17 @@ use std::{
 };
 use tokio::process::Command;
 
-pub const BIN: &str = env!("CARGO_BIN_EXE_deskdive");
+pub const BIN: &str = env!("CARGO_BIN_EXE_freedive");
+#[cfg(not(target_os = "linux"))]
+pub const RUN: &[&str] = &[
+    "run",
+    "--headless",
+    "--no-desktop",
+    "--text-only",
+    "--prompt",
+    PROMPT,
+];
+#[cfg(target_os = "linux")]
 pub const RUN: &[&str] = &["run", "--headless", "--text-only", "--prompt", PROMPT];
 
 pub struct Home {
@@ -19,7 +29,7 @@ pub struct Home {
 impl Home {
     pub fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
-        let config = root.path().join(".config/deskdive");
+        let config = root.path().join(".config/freedive");
         fs::create_dir_all(&config).unwrap();
         let logs = root.path().join("logs");
         fs::create_dir(&logs).unwrap();
@@ -27,7 +37,7 @@ impl Home {
     }
 
     pub fn configure(&self, toml: &str) {
-        fs::write(self.config.join("deskdive.toml"), toml).unwrap();
+        fs::write(self.config.join("freedive.toml"), toml).unwrap();
     }
 
     pub fn command(&self, args: &[&str]) -> Command {
@@ -77,7 +87,7 @@ impl Home {
 
     pub async fn bootstrap_error(&self, code: i32) -> Value {
         let mut cmd = self.command(&["daemon", "run"]);
-        cmd.env("DESKDIVE_DAEMON_BOOTSTRAP", "1");
+        cmd.env("FREEDIVE_DAEMON_BOOTSTRAP", "1");
         let out = run(cmd).await;
         out.exit(code);
         assert!(out.stdout.is_empty());
@@ -88,6 +98,8 @@ impl Home {
     pub async fn mcp(&self, invalid_filter: bool) -> Report {
         use tokio::io::AsyncWriteExt;
         let mut cmd = self.command(&["mcp", "--headless", "--log-format", "jsonl"]);
+        #[cfg(not(target_os = "linux"))]
+        cmd.arg("--no-desktop");
         if invalid_filter {
             cmd.env("RUST_LOG", "app=C3_PRIVATE_filter");
         } else {
@@ -132,7 +144,7 @@ impl Home {
             .collect();
         assert_eq!(failures.len(), count, "{log:?}");
         for record in failures {
-            assert_eq!(record["target"], "deskdive::control");
+            assert_eq!(record["target"], "freedive::control");
             let fields = &record["fields"];
             assert_eq!(fields["stage"], stage);
             assert_eq!(fields["kind"], kind);
@@ -204,7 +216,7 @@ pub mod linux {
     impl Display {
         pub fn attach(&self, cmd: &mut Command) {
             cmd.env("DISPLAY", &self.name)
-                .env("DESKDIVE_SESSION", "x11");
+                .env("FREEDIVE_SESSION", "x11");
         }
 
         pub async fn start() -> Self {
@@ -286,7 +298,7 @@ pub mod linux {
             display.attach(&mut cmd);
             let mut child = cmd
                 .arg(home.logs.join("resident.log"))
-                .env("DESKDIVE_DAEMON_BOOTSTRAP", "1")
+                .env("FREEDIVE_DAEMON_BOOTSTRAP", "1")
                 .spawn()
                 .unwrap();
             // The daemon closes its private bootstrap writer only after IPC bind.
@@ -418,28 +430,4 @@ pub async fn terminal(mut cmd: Command, trigger: Option<(&str, &[u8])>) -> Repor
         report
     })
     .await
-}
-
-#[cfg(target_os = "macos")]
-pub async fn macos_capture_guard() -> tokio::sync::MutexGuard<'static, ()> {
-    use deskdive::desktop::{DesktopBackend, MacDesktop};
-    static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-    static WARM: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
-    let guard = LOCK.lock().await;
-    WARM.get_or_init(|| async {
-        // Cold ScreenCaptureKit startup on virtualized macOS runners can
-        // exceed the 3 s capture deadline under simultaneous test launches.
-        // Warm the capture service once before any loopback timer starts.
-        if let Ok(desktop) = MacDesktop::new()
-            && desktop.capabilities().capture
-        {
-            for _ in 0..2 {
-                if desktop.observe(Default::default()).await.is_ok() {
-                    break;
-                }
-            }
-        }
-    })
-    .await;
-    guard
 }

@@ -1,4 +1,4 @@
-# DeskDive SystemOne worker
+# FreeDive SystemOne worker
 
 Run from `engine/vlx`. This Python 3.12 environment has its own Transformers
 and flash-linear-attention versions. Keep it separate from Dexter.
@@ -11,7 +11,7 @@ CUDA_VISIBLE_DEVICES="" HF_HUB_OFFLINE=1 .venv/bin/pytest -q
 ```
 
 The CPU tests inject a deterministic `decide(record)` backend into
-`deskdive_vlx.create_app`. They exercise FastAPI over HTTPX's ASGI transport
+`freedive_vlx.create_app`. They exercise FastAPI over HTTPX's ASGI transport
 without importing the checkpoint runtime or loading weights.
 
 On Linux x86-64 the requirements pin the upstream causal-conv1d 1.7.0
@@ -28,7 +28,7 @@ after model loading. During live GPU verification, stop Dexter first and
 reserve the GPU for this worker alone.
 
 ```sh
-.venv/bin/python -m deskdive_vlx --model-dir /path/to/VLX-Decide-1.0-2B --device cuda:0
+.venv/bin/python -m freedive_vlx --model-dir /path/to/VLX-Decide-1.0-2B --device cuda:0
 curl -fsS http://127.0.0.1:8000/healthz
 ```
 
@@ -41,7 +41,7 @@ the exact snapshot into the Hugging Face cache. The tests load it offline.
 ```sh
 .venv/bin/hf download omlab/VLX-Decide-1.0-2B --revision 722d3d681936bdd8c662fde74d673a9407034d73
 nvidia-smi --query-compute-apps=pid,process_name,used_gpu_memory --format=csv
-DESKDIVE_RUN_GPU_TESTS=1 .venv/bin/pytest -m gpu -q -s
+FREEDIVE_RUN_GPU_TESTS=1 .venv/bin/pytest -m gpu -q -s
 nvidia-smi --query-compute-apps=pid,process_name,used_gpu_memory --format=csv
 ```
 

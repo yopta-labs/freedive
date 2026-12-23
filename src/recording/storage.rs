@@ -73,7 +73,7 @@ impl RecordingFile {
             builder.mode(0o700);
         }
         builder.recursive(true).create(&dir).map_err(io_error)?;
-        let stem = format!("deskdive-{}", timestamp(time));
+        let stem = format!("freedive-{}", timestamp(time));
         let temp = dir.join(format!(".{stem}-{}.part.mp4", std::process::id()));
         let file = Self { dir, stem, temp };
         file.check_limit(settings.max_disk_mb)?;

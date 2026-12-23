@@ -1,4 +1,4 @@
-# DeskDive Dexter worker
+# FreeDive Dexter worker
 
 Run from `engine/dexter`. This Conda environment uses Python 3.13 and pins
 the [Dexter model and protocol packages](https://github.com/Steelman-Labs/dexter/tree/959f53a545d23359ad28ee374ba9b7fcd1718692)
@@ -22,7 +22,7 @@ containing `pretrained_model/` and `processor/`. Start only when the GPU is
 free and VLX is stopped. Use Ctrl+C to release the model before switching workers.
 
 ```sh
-.venv/bin/python -m deskdive_dexter --model-dir /path/to/Dexter-1-0.8B --device cuda:0
+.venv/bin/python -m freedive_dexter --model-dir /path/to/Dexter-1-0.8B --device cuda:0
 curl -fsS http://127.0.0.1:8765/healthz
 ```
 
@@ -42,7 +42,7 @@ that revision offline and run each CUDA check in its own subprocess.
 
 ```sh
 .venv/bin/hf download SteelmanLabs/Dexter-1-0.8B --revision 145b45ae6225c1623f0da38c93705b7cb0a6a4c6
-DESKDIVE_RUN_GPU_TESTS=1 .venv/bin/pytest -m gpu -q -s
+FREEDIVE_RUN_GPU_TESTS=1 .venv/bin/pytest -m gpu -q -s
 nvidia-smi --query-compute-apps=pid,process_name,used_gpu_memory --format=csv
 ```
 

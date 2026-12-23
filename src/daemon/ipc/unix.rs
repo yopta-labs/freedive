@@ -34,12 +34,12 @@ pub(crate) fn resolve_endpoint(preferred: PathBuf) -> PathBuf {
         && meta.uid() == uid
         && meta.mode() & 0o002 == 0
     {
-        let endpoint = dir.join(format!("deskdive-{hash:016x}/daemon.sock"));
+        let endpoint = dir.join(format!("freedive-{hash:016x}/daemon.sock"));
         if endpoint.as_os_str().as_encoded_bytes().len() <= MAX_SOCKET_PATH_BYTES {
             return endpoint;
         }
     }
-    PathBuf::from(format!("/tmp/deskdive-{uid}-{hash:016x}/daemon.sock"))
+    PathBuf::from(format!("/tmp/freedive-{uid}-{hash:016x}/daemon.sock"))
 }
 
 pub(super) fn check_endpoint(endpoint: &Path) -> io::Result<()> {

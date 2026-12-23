@@ -18,6 +18,7 @@ pub mod models;
 pub mod overlay;
 mod private_fs;
 pub mod recording;
+mod resize;
 pub mod screenshots;
 #[cfg(target_os = "linux")]
 pub mod session;

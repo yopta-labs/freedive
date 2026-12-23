@@ -342,15 +342,7 @@ fn observe_inner(
         })
     });
     let frame = if frame.width() > w || frame.height() > h {
-        let scale =
-            (f64::from(w) / f64::from(frame.width())).min(f64::from(h) / f64::from(frame.height()));
-        let scaled = |n| (f64::from(n) * scale).round().max(1.0) as u32;
-        image::imageops::resize(
-            &frame,
-            scaled(frame.width()),
-            scaled(frame.height()),
-            image::imageops::FilterType::Triangle,
-        )
+        crate::resize::fit(&frame, w, h)
     } else {
         frame
     };

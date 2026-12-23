@@ -1,0 +1,21 @@
+name: Задать вопрос
+description: Помощь с установкой, настройкой моделей, управлением и подключением через MCP.
+labels: [question]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Вопрос увидят все. Не публикуйте ключи, личные записи и полные файлы настроек.
+        Об уязвимости [сообщите приватно](https://github.com/yopta-labs/freedive/security/advisories/new).
+  - type: textarea
+    id: question
+    attributes:
+      label: Чем помочь?
+      description: Опишите задачу и шаг, на котором возник вопрос.
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Что вы уже пробовали?
+      description: Укажите ОС, версию FreeDive и способ запуска, если это поможет разобраться.

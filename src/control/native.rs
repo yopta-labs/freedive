@@ -226,11 +226,11 @@ fn launcher(intent: &str, target: &str) -> Result<Command, ControlError> {
         if intent == "focus_window" {
             command = Command::new("powershell.exe");
             command.env_remove("PSModulePath");
-            command.env("DESKDIVE_FOCUS", target).args([
+            command.env("FREEDIVE_FOCUS", target).args([
                 "-NoProfile",
                 "-NonInteractive",
                 "-Command",
-                "if (!(New-Object -ComObject WScript.Shell).AppActivate($env:DESKDIVE_FOCUS)) { exit 1 }",
+                "if (!(New-Object -ComObject WScript.Shell).AppActivate($env:FREEDIVE_FOCUS)) { exit 1 }",
             ]);
         } else {
             return Err(ControlError::InvalidRequest(

@@ -82,7 +82,7 @@ mod unix {
     async fn explicit_arguments_and_no_inherited_secrets() {
         // Run the test binary in a child with a synthetic key so this test never
         // mutates the multithreaded test runner's environment.
-        const KEY: &str = "DESKDIVE_TEST_PROVIDER_SECRET";
+        const KEY: &str = "FREEDIVE_TEST_PROVIDER_SECRET";
         if std::env::var_os(KEY).is_none() {
             let status = Command::new(std::env::current_exe().unwrap())
                 .env_clear()
@@ -96,7 +96,7 @@ mod unix {
             assert!(status.success());
             return;
         }
-        let mut config = shell(r#"printf '%s\n' "${DESKDIVE_TEST_PROVIDER_SECRET-unset} $1""#);
+        let mut config = shell(r#"printf '%s\n' "${FREEDIVE_TEST_PROVIDER_SECRET-unset} $1""#);
         config.args.extend(["sh".into(), "$(echo expanded)".into()]);
         assert_eq!(
             launch(config).await.receive().await.unwrap(),
@@ -104,7 +104,7 @@ mod unix {
         );
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test]
     async fn even_inheritable_descriptors_are_closed_at_exec() {
         use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -114,7 +114,10 @@ mod unix {
         let fd = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_DUPFD, 64) };
         assert!(fd >= 64);
         let _owned = unsafe { OwnedFd::from_raw_fd(fd) };
+        #[cfg(target_os = "linux")]
         let mut config = shell(r#"test ! -e "/proc/self/fd/$1" && echo closed"#);
+        #[cfg(target_os = "macos")]
+        let mut config = shell(r#"test ! -e "/dev/fd/$1" && echo closed"#);
         config.args.extend(["sh".into(), fd.to_string().into()]);
         assert_eq!(launch(config).await.receive().await.unwrap(), b"closed");
     }

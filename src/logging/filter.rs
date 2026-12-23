@@ -120,7 +120,7 @@ impl Filter {
             let level = level.trim().parse()?;
             if let Some((_, modules)) = DOMAINS.iter().find(|(alias, _)| *alias == key) {
                 for module in *modules {
-                    targets.push((format!("deskdive::{module}"), level));
+                    targets.push((format!("freedive::{module}"), level));
                 }
             } else if raw
                 && key.split("::").all(|s| {
@@ -141,7 +141,7 @@ impl Filter {
     }
 
     pub(super) fn enabled(&self, target: &str, level: Level) -> bool {
-        if !matches_target(target, "deskdive") {
+        if !matches_target(target, "freedive") {
             return false;
         }
         // Most specific wins. max_by_key selects the last directive on ties.
@@ -171,18 +171,18 @@ mod tests {
         for (alias, modules) in DOMAINS {
             let filter = Filter::settings(&format!("{alias}=debug")).unwrap();
             for module in *modules {
-                let target = format!("deskdive::{module}");
+                let target = format!("freedive::{module}");
                 assert!(filter.enabled(&target, Level::DEBUG));
                 assert!(filter.enabled(&format!("{target}::inner"), Level::INFO));
                 assert!(!filter.enabled(&format!("{target}_extra"), Level::INFO));
                 assert!(!filter.enabled(&target, Level::TRACE));
             }
-            assert!(filter.enabled("deskdive", Level::WARN));
-            assert!(!filter.enabled("deskdive", Level::INFO));
+            assert!(filter.enabled("freedive", Level::WARN));
+            assert!(!filter.enabled("freedive", Level::INFO));
         }
         let filter = Filter::settings("off,desktop=trace,control=debug").unwrap();
-        assert!(filter.enabled("deskdive::fluidity", Level::DEBUG));
-        assert!(!filter.enabled("deskdive::session_events", Level::ERROR));
+        assert!(filter.enabled("freedive::fluidity", Level::DEBUG));
+        assert!(!filter.enabled("freedive::session_events", Level::ERROR));
     }
 
     #[test]
@@ -191,20 +191,20 @@ mod tests {
             "off",
             Some("error"),
             Some(OsStr::new(
-                "trace,deskdive::daemon::uplink=debug,daemon=off,hyper=trace",
+                "trace,freedive::daemon::uplink=debug,daemon=off,hyper=trace",
             )),
         )
         .unwrap();
         assert_eq!(warning, None);
-        assert!(filter.enabled("deskdive::daemon::uplink::child", Level::DEBUG));
-        assert!(!filter.enabled("deskdive::daemon::uplink", Level::TRACE));
-        assert!(!filter.enabled("deskdive::daemon", Level::ERROR));
-        assert!(filter.enabled("deskdive", Level::TRACE));
+        assert!(filter.enabled("freedive::daemon::uplink::child", Level::DEBUG));
+        assert!(!filter.enabled("freedive::daemon::uplink", Level::TRACE));
+        assert!(!filter.enabled("freedive::daemon", Level::ERROR));
+        assert!(filter.enabled("freedive", Level::TRACE));
         for foreign in [
             "hyper",
-            "deskdive_extra",
-            "deskdiveX::cli",
-            "deskdive:",
+            "freedive_extra",
+            "freediveX::cli",
+            "freedive:",
             "tokio::net",
         ] {
             assert!(!filter.enabled(foreign, Level::ERROR));
@@ -218,14 +218,14 @@ mod tests {
             "warn,info",
             "app=",
             "bad-private=info",
-            "deskdive::cli=trace",
+            "freedive::cli=trace",
             ",debug",
         ] {
             let err = Filter::settings(spec).err().unwrap();
             assert!(!err.to_string().contains("private"));
         }
         let (configured, notice) = Filter::resolve("info", None, None).unwrap();
-        assert!(configured.enabled("deskdive", Level::INFO));
+        assert!(configured.enabled("freedive", Level::INFO));
         assert_eq!(notice, None);
         for invalid in [
             "",
@@ -236,7 +236,7 @@ mod tests {
         ] {
             let (cli, warning) =
                 Filter::resolve("info", Some("off"), Some(OsStr::new(invalid))).unwrap();
-            assert!(!cli.enabled("deskdive", Level::ERROR));
+            assert!(!cli.enabled("freedive", Level::ERROR));
             assert_eq!(warning, Some(ENV_WARNING));
             assert!(!warning.unwrap().contains("private"));
         }

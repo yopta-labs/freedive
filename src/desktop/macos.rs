@@ -219,7 +219,7 @@ fn event_error(_: ()) -> DesktopError {
 fn require_permission(granted: bool, setting: &str) -> Result<(), DesktopError> {
     if !granted {
         return Err(DesktopError::Unavailable(format!(
-            "Enable {setting} for the app running DeskDive in System Settings > Privacy & Security, then reopen the app"
+            "Enable {setting} for the app running FreeDive in System Settings > Privacy & Security, then reopen the app"
         )));
     }
     Ok(())

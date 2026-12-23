@@ -8,7 +8,7 @@ enum { DDMark = 1, DDInsert, DDUnmark, DDCancel, DDDelete, DDEnter };
 typedef void (*DDInput)(const void *, NSWindow *, unsigned, const char *, NSUInteger, NSRange, NSRange);
 static const NSRange unspecified = {NSNotFound, 0};
 
-@interface DeskDiveInputView : NSView <NSTextInputClient> {
+@interface FreeDiveInputView : NSView <NSTextInputClient> {
 @public
     const void *context;
     DDInput send;
@@ -20,7 +20,7 @@ static const NSRange unspecified = {NSNotFound, 0};
 }
 @end
 
-@implementation DeskDiveInputView
+@implementation FreeDiveInputView
 - (BOOL)acceptsFirstResponder { return YES; }
 - (BOOL)hasMarkedText { return marked.length != 0; }
 - (NSRange)markedRange { return marked; }
@@ -125,8 +125,8 @@ static const NSRange unspecified = {NSNotFound, 0};
 }
 @end
 
-void deskdive_input_install(NSWindow *window, const void *context, DDInput send) {
-    DeskDiveInputView *view = [[DeskDiveInputView alloc] initWithFrame:window.contentView.bounds];
+void freedive_input_install(NSWindow *window, const void *context, DDInput send) {
+    FreeDiveInputView *view = [[FreeDiveInputView alloc] initWithFrame:window.contentView.bounds];
     view->context = context;
     view->send = send;
     view->document = @"";
@@ -134,22 +134,22 @@ void deskdive_input_install(NSWindow *window, const void *context, DDInput send)
     window.contentView = view;
 }
 
-void deskdive_input_sync(NSWindow *window, const char *bytes, NSUInteger length,
+void freedive_input_sync(NSWindow *window, const char *bytes, NSUInteger length,
                          NSRange marked, NSRange selection) {
-    DeskDiveInputView *view = (DeskDiveInputView *)window.contentView;
+    FreeDiveInputView *view = (FreeDiveInputView *)window.contentView;
     view->document = [[NSString alloc] initWithBytes:bytes length:length encoding:NSUTF8StringEncoding];
     view->marked = marked;
     view->selection = selection;
 }
 
-void deskdive_input_anchor(NSWindow *window, NSRect local) {
-    DeskDiveInputView *view = (DeskDiveInputView *)window.contentView;
+void freedive_input_anchor(NSWindow *window, NSRect local) {
+    FreeDiveInputView *view = (FreeDiveInputView *)window.contentView;
     view->candidate = local;
     if (view->active) [view.inputContext invalidateCharacterCoordinates];
 }
 
-bool deskdive_input_focus(NSWindow *window, bool editing, bool discard) {
-    DeskDiveInputView *view = (DeskDiveInputView *)window.contentView;
+bool freedive_input_focus(NSWindow *window, bool editing, bool discard) {
+    FreeDiveInputView *view = (FreeDiveInputView *)window.contentView;
     view->active = editing;
     if (!editing && discard) {
         view->document = @"";

@@ -1,5 +1,5 @@
 //! Each mode gets its own real process-global subscriber and private sinks.
-use deskdive::logging::{self, Guard, LogFormat, LogOverrides, LoggingSettings, ProcessRole};
+use freedive::logging::{self, Guard, LogFormat, LogOverrides, LoggingSettings, ProcessRole};
 use serde_json::Value;
 use std::{
     fs, io,
@@ -13,7 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const ROLE: &str = "DESKDIVE_C3_WORKER";
+const ROLE: &str = "FREEDIVE_C3_WORKER";
 const LIMIT: u64 = 16_384;
 const EVENTS: u64 = 100_000;
 
@@ -37,8 +37,8 @@ pub async fn child(test: &str, role: &str, deadline: Duration) -> Output {
         .env("HOME", dir.path())
         .env("USERPROFILE", dir.path())
         .env_remove("RUST_LOG")
-        .env_remove("DESKDIVE_SESSION")
-        .env_remove("DESKDIVE_DAEMON_BOOTSTRAP")
+        .env_remove("FREEDIVE_SESSION")
+        .env_remove("FREEDIVE_DAEMON_BOOTSTRAP")
         .stdin(Stdio::null())
         .kill_on_drop(true)
         .output();
@@ -131,7 +131,7 @@ fn proc_kib(pid: u32, field: &str) -> u64 {
 }
 
 fn emit(i: u64) {
-    tracing::trace!(name:"stress", target:"deskdive::logging", index=i, phase="flood");
+    tracing::trace!(name:"stress", target:"freedive::logging", index=i, phase="flood");
 }
 
 pub fn current_rss() -> Option<u64> {
@@ -151,7 +151,7 @@ pub fn sync_log(path: &Path) {
     let needle = format!("\"seq\":{seq}");
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
-        tracing::warn!(name: "backpressure_ready", target: "deskdive::logging", seq);
+        tracing::warn!(name: "backpressure_ready", target: "freedive::logging", seq);
         let ready = logging::tail(path, 64)
             .unwrap_or_default()
             .into_iter()

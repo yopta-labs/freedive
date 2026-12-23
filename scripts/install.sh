@@ -1,17 +1,17 @@
 #!/bin/sh
 set -eu
 
-version=${DESKDIVE_VERSION:-latest}
-bin=${DESKDIVE_INSTALL_DIR:-${XDG_BIN_HOME:-$HOME/.local/bin}}
-repo=https://github.com/lymvista/DeskDive
+version=${FREEDIVE_VERSION:-latest}
+bin=${FREEDIVE_INSTALL_DIR:-${XDG_BIN_HOME:-$HOME/.local/bin}}
+repo=https://github.com/yopta-labs/freedive
 if [ "$version" = latest ]; then
-    base=${DESKDIVE_BASE_URL:-$repo/releases/latest/download}
+    base=${FREEDIVE_BASE_URL:-$repo/releases/latest/download}
 else
-    base=${DESKDIVE_BASE_URL:-$repo/releases/download/$version}
+    base=${FREEDIVE_BASE_URL:-$repo/releases/download/$version}
 fi
 
 fail() {
-    printf 'DeskDive: %s\n' "$1" >&2
+    printf 'FreeDive: %s\n' "$1" >&2
     exit 1
 }
 
@@ -25,11 +25,11 @@ case "$(uname -m)" in
     arm64|aarch64) arch=aarch64 ;;
     *) fail "Unsupported architecture: $(uname -m)" ;;
 esac
-asset=deskdive-$arch-$platform.tar.gz
+asset=freedive-$arch-$platform.tar.gz
 mkdir -p "$bin"
 bin=$(CDPATH='' cd "$bin" && pwd)
-[ ! -d "$bin/deskdive" ] || fail "$bin/deskdive is a directory"
-stage=$(mktemp -d "$bin/.deskdive.XXXXXXXX")
+[ ! -d "$bin/freedive" ] || fail "$bin/freedive is a directory"
+stage=$(mktemp -d "$bin/.freedive.XXXXXXXX")
 trap 'rm -rf "$stage"' 0
 trap 'exit 1' HUP INT TERM
 
@@ -47,7 +47,7 @@ fetch() {
         fi
         code=$(awk '/^[[:space:]]*HTTP\// {code=$2} END {print code}' "$stage/response")
     else
-        fail 'Install curl or wget to download DeskDive.'
+        fail 'Install curl or wget to download FreeDive.'
     fi
     case "$code" in
         404|410) return 44 ;;
@@ -73,26 +73,26 @@ if fetch "$asset"; then
     printf 'SHA256 verified: %s\n' "$asset"
     # Extract only the binary, whether at the root or in a release directory.
     tar -tzf "$stage/$asset" >"$stage/contents"
-    entry=$(awk -F/ '$NF == "deskdive" { n++; file=$0 } END { if (n != 1) exit 1; print file }' "$stage/contents") ||
-        fail "Expected one deskdive executable in $asset."
-    tar -xOzf "$stage/$asset" -- "$entry" >"$stage/deskdive"
+    entry=$(awk -F/ '$NF == "freedive" { n++; file=$0 } END { if (n != 1) exit 1; print file }' "$stage/contents") ||
+        fail "Expected one freedive executable in $asset."
+    tar -xOzf "$stage/$asset" -- "$entry" >"$stage/freedive"
 else
     status=$?
     [ "$status" = 44 ] || fail "Could not download $asset."
-    if [ "${DESKDIVE_NO_BUILD:-0}" = 1 ] || ! command -v cargo >/dev/null 2>&1; then
+    if [ "${FREEDIVE_NO_BUILD:-0}" = 1 ] || ! command -v cargo >/dev/null 2>&1; then
         fail "No prebuilt archive available for $arch-$platform at $version."
     fi
-    printf 'No %s available. Building DeskDive with Cargo.\n' "$asset" >&2
+    printf 'No %s available. Building FreeDive with Cargo.\n' "$asset" >&2
     set -- install --locked --git "$repo" --root "$stage/build"
     if [ "$version" != latest ]; then set -- "$@" --tag "$version"; fi
     cargo "$@"
-    mv "$stage/build/bin/deskdive" "$stage/deskdive"
+    mv "$stage/build/bin/freedive" "$stage/freedive"
 fi
 
-[ -s "$stage/deskdive" ] || fail 'The downloaded executable is empty.'
-chmod 755 "$stage/deskdive"
-mv -f "$stage/deskdive" "$bin/deskdive"
-printf 'Installed %s/deskdive\n' "$bin"
+[ -s "$stage/freedive" ] || fail 'The downloaded executable is empty.'
+chmod 755 "$stage/freedive"
+mv -f "$stage/freedive" "$bin/freedive"
+printf 'Installed %s/freedive\n' "$bin"
 case ":${PATH:-}:" in
     *":$bin:"*) ;;
     *)
@@ -100,4 +100,4 @@ case ":${PATH:-}:" in
         printf "Install directory is not on PATH. Run:\nexport PATH='%s':\$PATH\n" "$quoted" >&2
         ;;
 esac
-printf 'Next step: deskdive doctor\n'
+printf 'Next step: freedive doctor\n'

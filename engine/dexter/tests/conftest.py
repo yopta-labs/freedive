@@ -12,6 +12,6 @@ os.environ["OMP_NUM_THREADS"] = "1"
 
 @pytest.fixture(scope="module")
 def gpu_env():
-    if os.environ.get("DESKDIVE_RUN_GPU_TESTS") != "1":
-        pytest.skip("Set DESKDIVE_RUN_GPU_TESTS=1 for live CUDA checks")
+    if os.environ.get("FREEDIVE_RUN_GPU_TESTS") != "1":
+        pytest.skip("Set FREEDIVE_RUN_GPU_TESTS=1 for live CUDA checks")
     return {**os.environ, "CUDA_VISIBLE_DEVICES": _devices}

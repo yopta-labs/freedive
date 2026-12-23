@@ -12,7 +12,7 @@ pub enum ReviewOrigin {
 /// checking physical HUD activation or an exclusively consumed shortcut.
 ///
 /// ```compile_fail
-/// use deskdive::control::{ReviewApproval, ReviewOrigin};
+/// use freedive::control::{ReviewApproval, ReviewOrigin};
 /// let _ = ReviewApproval {
 ///     review_id: 1,
 ///     presentation_id: 2,

@@ -6,7 +6,9 @@ pub mod fixtures;
 #[path = "control_support.rs"]
 pub mod support;
 
-use deskdive::{
+use fixtures::adapter::{self, Fault, Plan, WireAdapter};
+use fixtures::{POINT, Path, Rig, WAIT, act, app, click, key, models, observe, settled, until};
+use freedive::{
     config::{AppConfig, ExternalPolicy, SurfaceSource},
     control::{
         Action, ActionPacing, DispatchDisposition, Effect, ExecutionMode, GrantOwner, HeldGroup,
@@ -29,8 +31,6 @@ use deskdive::{
         frame::{FrameAck, FrameBudget, FrameChannel, FrameError, FrameFormat, FrameSequence},
     },
 };
-use fixtures::adapter::{self, Fault, Plan, WireAdapter};
-use fixtures::{POINT, Path, Rig, WAIT, act, app, click, key, models, observe, settled, until};
 use futures::StreamExt;
 use image::GenericImageView;
 use std::{
@@ -126,7 +126,7 @@ fn hold() -> ExternalAction {
 }
 
 async fn gate_01_hud_command_handoff(path: Path) {
-    use deskdive::surface::{ConnectionBinding, ConnectionScope};
+    use freedive::surface::{ConnectionBinding, ConnectionScope};
     use tokio::io::AsyncReadExt;
     let mut rig = Rig::native(path, app(ExecutionMode::StepConfirm)).await;
     let caps = rig.register().await;
@@ -268,7 +268,7 @@ async fn coding_flow(rig: &Rig, client: ClientId, turn_id: u64, request_id: u64)
     assert!(facts.iter().any(|f| matches!(
         f,
         Fact::ReviewSettled {
-            disposition: deskdive::session_events::ReviewDisposition::Accepted,
+            disposition: freedive::session_events::ReviewDisposition::Accepted,
             ..
         }
     )));
@@ -290,8 +290,8 @@ async fn gate_02_allowlist(path: Path) {
     assert!(rig.facts(client).await.iter().any(|f| matches!(
         f,
         Fact::PolicyEvaluated {
-            decision: deskdive::control::PolicyDecision::Deny(
-                deskdive::control::PolicyReason::AppNotAllowed
+            decision: freedive::control::PolicyDecision::Deny(
+                freedive::control::PolicyReason::AppNotAllowed
             ),
             ..
         }
@@ -321,7 +321,7 @@ async fn gate_02_evaluator_escalates(path: Path) {
     assert!(rig.facts(client).await.iter().any(|f| matches!(
         f,
         Fact::PolicyEvaluated {
-            decision: deskdive::control::PolicyDecision::RequireReview,
+            decision: freedive::control::PolicyDecision::RequireReview,
             ..
         }
     )));
@@ -383,7 +383,7 @@ async fn overflow(rig: &Rig, client: ClientId) -> u64 {
     cursor
 }
 
-fn assert_gap(events: &[deskdive::session_events::SessionEvent], after: u64) {
+fn assert_gap(events: &[freedive::session_events::SessionEvent], after: u64) {
     let Some(first) = events.first() else {
         panic!("missing event history")
     };
@@ -577,7 +577,7 @@ async fn gate_06_popup_during_glide_and_hover(path: Path) {
 }
 
 async fn gate_06_sampled_press(path: Path) {
-    use deskdive::models::{MotorEvent, MotorStatus, TimedPointerState};
+    use freedive::models::{MotorEvent, MotorStatus, TimedPointerState};
     let io = Arc::new(Harness {
         capabilities: ModelCapabilities {
             continuous_motor: true,
@@ -591,7 +591,7 @@ async fn gate_06_sampled_press(path: Path) {
             timed_pointer_states: vec![
                 TimedPointerState {
                     offset: Duration::ZERO,
-                    state: deskdive::desktop::PointerState {
+                    state: freedive::desktop::PointerState {
                         point: POINT,
                         left: true,
                         right: false,
@@ -600,7 +600,7 @@ async fn gate_06_sampled_press(path: Path) {
                 },
                 TimedPointerState {
                     offset: Duration::from_millis(500),
-                    state: deskdive::desktop::PointerState {
+                    state: freedive::desktop::PointerState {
                         point: POINT,
                         left: false,
                         right: false,
@@ -701,7 +701,7 @@ async fn gate_08_replaced_window_same_title(path: Path) {
     assert_eq!(
         rig.host.status().await.unwrap().pause_cause,
         Some(PauseCause::Review(
-            deskdive::control::ReviewRejection::FocusChanged
+            freedive::control::ReviewRejection::FocusChanged
         ))
     );
     rig.close().await;
@@ -761,7 +761,7 @@ async fn gate_09_eviction_and_restart(path: Path) {
     let caps = rig.register().await;
     let client = caps.client_scope;
     let mut first = None;
-    for id in (1..=deskdive::host::MAX_REQUEST_RECORDS as u64 + 4).step_by(2) {
+    for id in (1..=freedive::host::MAX_REQUEST_RECORDS as u64 + 4).step_by(2) {
         let origin = rig.begin(client, id).await;
         first.get_or_insert(origin.clone());
         assert_eq!(
@@ -896,7 +896,7 @@ fn semantic_request(client: ClientId) -> R {
 }
 
 async fn semantic_rig(path: Path) -> (Rig, Arc<fixtures::semantic::Provider>) {
-    use deskdive::desktop::semantic::SemanticCoordinator;
+    use freedive::desktop::semantic::SemanticCoordinator;
     let provider = Arc::new(fixtures::semantic::Provider::default());
     let io = Arc::new(Harness::default());
     let desktop = Arc::new(fixtures::semantic::Native {
@@ -1065,8 +1065,8 @@ async fn gate_11_persistent_guide_annotations(path: Path) {
 
 async fn pointing_rig(
     path: Path,
-) -> (Rig, Arc<FakeDesktop>, ClientId, deskdive::host::PointerHint) {
-    use deskdive::models::{
+) -> (Rig, Arc<FakeDesktop>, ClientId, freedive::host::PointerHint) {
+    use freedive::models::{
         BrainEvent, ConnectionId,
         brain::{PromptEpoch, history::EpochId},
     };
@@ -1107,14 +1107,14 @@ async fn pointing_rig(
     .unwrap();
     tx.unbounded_send(BrainEvent::FrameDelivery {
         epoch,
-        delivery: deskdive::frame::FrameDelivery::Sent(frame.observation_id),
+        delivery: freedive::frame::FrameDelivery::Sent(frame.observation_id),
     })
     .unwrap();
     let mut events = rig.owner.events().await.unwrap();
     tx.unbounded_send(BrainEvent::TextDelta("visible".into()))
         .unwrap();
     timeout(WAIT, events.recv()).await.unwrap().unwrap();
-    let hint = deskdive::host::PointerHint {
+    let hint = freedive::host::PointerHint {
         source: ObservationRef {
             surface_id: desktop.binding().reference.surface_id,
             observation_id: frame.observation_id.try_into().unwrap(),
@@ -1129,7 +1129,7 @@ async fn pointing_rig(
 }
 
 async fn gate_12_pointer_hint_f8_precedence(path: Path) {
-    use deskdive::models::BrainInput;
+    use freedive::models::BrainInput;
     let (rig, desktop, client, hint) = pointing_rig(path).await;
     let signal = |sequence, hint| R::Companion {
         client,
@@ -1239,7 +1239,7 @@ async fn gate_12_expired_hint_repaints_clean(path: Path) {
 }
 
 async fn gate_15_disconnect_pause_reconnect_fresh_evidence(path: Path) {
-    use deskdive::surface::{ConnectionBinding, ConnectionScope};
+    use freedive::surface::{ConnectionBinding, ConnectionScope};
     use tokio::io::AsyncReadExt;
     let wire = WireAdapter::launch(Plan::default(), true, false).await;
     let mut rig = external_rig(path, &wire, ExecutionMode::Standard, false).await;
@@ -1372,7 +1372,7 @@ async fn gate_17_headless_standard_and_refusal(path: Path) {
     let io = Arc::new(Harness::default());
     let desktop = fake();
     let mut bundle = models(&io);
-    bundle.decider = Arc::new(deskdive::models::decider::LocalDecider::default());
+    bundle.decider = Arc::new(freedive::models::decider::LocalDecider::default());
     let mut settings = app(ExecutionMode::Standard);
     settings.frame_tap.enabled = true;
     let rig = Rig::start(
@@ -1380,7 +1380,7 @@ async fn gate_17_headless_standard_and_refusal(path: Path) {
         settings,
         desktop.clone(),
         io.clone(),
-        Arc::new(deskdive::overlay::NoopOverlay::new()),
+        Arc::new(freedive::overlay::NoopOverlay::new()),
         bundle,
     )
     .await;
@@ -1391,7 +1391,7 @@ async fn gate_17_headless_standard_and_refusal(path: Path) {
     assert!(!supervision.hud_visible);
     assert_eq!(
         supervision.frame_tap,
-        deskdive::surface::tap::FrameTapState::Disabled
+        freedive::surface::tap::FrameTapState::Disabled
     );
     assert!(matches!(
         rig.submit(click(1)).await,
@@ -1449,11 +1449,11 @@ async fn gate_17_mcp_confirmation_unavailable_contract(path: Path) {
         app(ExecutionMode::StepConfirm),
         io.clone(),
         io.clone(),
-        Arc::new(deskdive::overlay::NoopOverlay::new()),
+        Arc::new(freedive::overlay::NoopOverlay::new()),
         models(&io),
     )
     .await;
-    let dispatcher = deskdive::mcp::Dispatcher::new(&*rig.host);
+    let dispatcher = freedive::mcp::Dispatcher::new(&*rig.host);
     let observe = dispatcher
         .dispatch(mcp_tool(1, "desktop_observe", serde_json::json!({})))
         .await
@@ -1555,7 +1555,7 @@ async fn gate_19_external_no_native_input(path: Path) {
         matches!(
             response,
             Err(_) | Ok(ExternalReply::Result(RequestState::Refused(_)))
-        ) || matches!(response, Ok(ExternalReply::Result(RequestState::Submitted(ref reply))) if matches!(reply.outcome, SubmissionOutcome::Rejected(_) | SubmissionOutcome::Applied { verification: deskdive::host::Assessment::Unavailable(_), .. })),
+        ) || matches!(response, Ok(ExternalReply::Result(RequestState::Submitted(ref reply))) if matches!(reply.outcome, SubmissionOutcome::Rejected(_) | SubmissionOutcome::Applied { verification: freedive::host::Assessment::Unavailable(_), .. })),
         "{response:?}"
     );
     assert_eq!(wire.count("effect"), 2);
@@ -1612,7 +1612,7 @@ async fn gate_20_fixed_gestures_only(path: Path) {
         serde_json::json!({"invoke":{"method":"anything"}}),
         serde_json::json!({"text":{"command":"anything"}}),
     ] {
-        assert!(serde_json::from_value::<deskdive::surface::SurfaceGesture>(value).is_err());
+        assert!(serde_json::from_value::<freedive::surface::SurfaceGesture>(value).is_err());
     }
     assert_eq!(wire.desktop.native_attempts(), 0);
     rig.close().await;
@@ -1749,7 +1749,7 @@ async fn gate_22_stop_or_redirect_during_hold(path: Path) {
                     owner
                         .command("inspect a different panel".into())
                         .await
-                        .map_err(deskdive::host::HostError::from)
+                        .map_err(freedive::host::HostError::from)
                 } else {
                     host.stop().await
                 }
@@ -1820,7 +1820,7 @@ async fn gate_23_failed_rollback_blocks_new_effects(path: Path) {
     assert!(facts.iter().any(|f| matches!(f, Fact::ActuationSettled { held_inputs, .. } | Fact::InputStateChanged { held_inputs, .. } if held_inputs.state == HeldInputState::ReleasePending && (held_inputs.keys > 0 || held_inputs.unresolved > 0))), "failed release must remain tracked: {facts:?}");
     assert_eq!(
         rig.host.status().await.unwrap().supervision.unwrap().hold,
-        deskdive::control::HoldState::ReleasePending
+        freedive::control::HoldState::ReleasePending
     );
     let _ = rig.host.resume().await;
     let fresh = rig.observe(client).await;
@@ -1893,7 +1893,7 @@ async fn gate_24_mid_effect_adapter_loss_uncertain(path: Path) {
     rig.close().await;
 }
 
-const BINDING: deskdive::surface::SurfaceBindingRef = deskdive::surface::SurfaceBindingRef {
+const BINDING: freedive::surface::SurfaceBindingRef = freedive::surface::SurfaceBindingRef {
     surface_id: 7,
     binding_generation: 1,
 };
@@ -1903,10 +1903,10 @@ fn seq(sequence: u64) -> FrameSequence {
         sequence,
     }
 }
-fn rgb(sequence: u64) -> deskdive::surface::frame::LocalFrame {
+fn rgb(sequence: u64) -> freedive::surface::frame::LocalFrame {
     adapter::frame(BINDING, sequence, 1, &Plan::default())
 }
-fn repeat(sequence: u64, base: u64) -> deskdive::surface::frame::LocalFrame {
+fn repeat(sequence: u64, base: u64) -> freedive::surface::frame::LocalFrame {
     adapter::frame(
         BINDING,
         sequence,
@@ -1959,7 +1959,7 @@ fn gate_25_bounded_frame_congestion_and_independent_recipient() {
 }
 
 async fn gate_25_stalled_tap_and_live_host_observations(path: Path) {
-    use deskdive::surface::ConnectionScope;
+    use freedive::surface::ConnectionScope;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let (rig, _, _) = tap_rig(path).await;
@@ -2248,7 +2248,7 @@ async fn gate_27_seam_layout_revision_and_adr_0006_rounding(path: Path) {
 
 #[tokio::test(start_paused = true)]
 async fn gate_28_virtual_clock_repeat_and_heartbeat_do_not_refresh() {
-    use deskdive::{
+    use freedive::{
         desktop::index::{
             Freshness, ObservationIndex, ObservationScope, ObservationStamp, ProposalEvidence,
             Publication,
@@ -2354,7 +2354,7 @@ async fn gate_28_frozen_external_stream(path: Path) {
 
 #[test]
 fn gate_29_frame_tap_revocation_discards_successor_and_repeat_base() {
-    use deskdive::{
+    use freedive::{
         config::PrivacySettings,
         desktop::EntryState,
         models::FrameView,
@@ -2548,7 +2548,7 @@ async fn gate_30_blocked_semantic_snapshot_does_not_delay_release(path: Path) {
 
 async fn release_during_snapshot(
     path: Path,
-    worker: Option<deskdive::subprocess::HelperConfig>,
+    worker: Option<freedive::subprocess::HelperConfig>,
     wait_for_child: impl Future<Output = ()>,
 ) {
     let mut config = app(ExecutionMode::Standard);
@@ -2635,7 +2635,7 @@ fn process_running(pid: u32) -> bool {
 
 #[cfg(unix)]
 async fn gate_30_descendant_pipe_isolated(path: Path) {
-    use deskdive::subprocess::{HelperConfig, HelperKind};
+    use freedive::subprocess::{HelperConfig, HelperKind};
     let dir = tempfile::tempdir().unwrap();
     let mut config = HelperConfig::new(HelperKind::SemanticSnapshot, "/bin/sh".into(), 1024, 1024);
     // Explicit argv and a private temp directory. The only descendant is a
@@ -2689,7 +2689,7 @@ async fn inference_owner(
     bundle.speech = io.clone();
     bundle.motor = io.clone();
     bundle.verify = io.clone();
-    bundle.decider = Arc::new(deskdive::models::NoopDecider);
+    bundle.decider = Arc::new(freedive::models::NoopDecider);
     bundle.capabilities.speech_input = duplex;
     let tap = Arc::new(fixtures::inference::BrainTap::new(bundle.brain.clone()));
     bundle.brain = tap.clone();
@@ -2708,14 +2708,14 @@ async fn inference_owner(
 }
 
 async fn gate_03_local_duplex_without_tools(path: Path) {
-    use deskdive::{
+    use fixtures::inference::{Dialect, Peer, audio, image, read, send};
+    use freedive::{
         audio::{AudioBackend, heard_prefix},
         models::{
             BrainEvent, BrainInput, OutputId, PlaybackKey, PlaybackPrecision,
             brain::{InteractiveCapabilities, history::EpochId},
         },
     };
-    use fixtures::inference::{Dialect, Peer, audio, image, read, send};
     let peer = Peer::new(Dialect::OpenAi, false).await;
     let (rig, _, tap, mut ws, setup) = inference_owner(path, &peer, true).await;
     assert!(setup["tools"].is_null() || setup["tools"].as_array().is_some_and(Vec::is_empty));
@@ -2807,7 +2807,7 @@ async fn gate_03_local_duplex_without_tools(path: Path) {
 
 #[test]
 fn gate_13_220_mixed_events_keep_append_only_prefix() {
-    use deskdive::{
+    use freedive::{
         context::{BudgetAction, SessionContext, TaskRecord},
         control::{ExecutionEpoch, ProposalOrigin, StepRef, VerificationDisposition},
         models::{CapabilityRole, brain::history::AnchorKind},
@@ -2887,8 +2887,8 @@ fn gate_13_220_mixed_events_keep_append_only_prefix() {
 
 #[tokio::test]
 async fn gate_13_healthy_socket_and_one_granted_goaway_rotation() {
-    use deskdive::models::{BrainEvent, BrainInput};
     use fixtures::inference::{Dialect, Peer, Standalone, read, send};
+    use freedive::models::{BrainEvent, BrainInput};
     let peer = Peer::new(Dialect::Gemini, true).await;
     let mut client = Standalone::open(&peer);
     let (mut ws, setup) = peer.accept().await;
@@ -2954,15 +2954,15 @@ async fn gate_13_healthy_socket_and_one_granted_goaway_rotation() {
 }
 
 async fn gate_14_reload_during_owner_turn(path: Path) {
-    use deskdive::{
+    use fixtures::inference::{Dialect, Peer, read, send};
+    use freedive::{
         config::MemoryStore,
         daemon::{DaemonIpc, IpcRequest, IpcResponse},
         models::{BrainEvent, BrainInput, brain::history::EpochRotationReason},
     };
-    use fixtures::inference::{Dialect, Peer, read, send};
 
     // Both reload paths read the process-wide config directory.
-    const CHILD: &str = "DESKDIVE_LOOPBACK_RELOAD_HOME";
+    const CHILD: &str = "FREEDIVE_LOOPBACK_RELOAD_HOME";
     let Some(home) = std::env::var_os(CHILD) else {
         let dir = tempfile::tempdir().unwrap();
         let test = std::thread::current();
@@ -2978,7 +2978,7 @@ async fn gate_14_reload_during_owner_turn(path: Path) {
     };
     assert_eq!(std::env::home_dir().unwrap().as_os_str(), home);
     let store = MemoryStore::new(
-        deskdive::config::default_config_dir().unwrap(),
+        freedive::config::default_config_dir().unwrap(),
         &Default::default(),
     )
     .unwrap();
@@ -3073,7 +3073,7 @@ async fn gate_14_reload_during_owner_turn(path: Path) {
 
 #[test]
 fn gate_14_memory_only_reload_empty_and_nonempty_context() {
-    use deskdive::{
+    use freedive::{
         config::{MemoryRevision, MemorySnapshot},
         context::SessionContext,
         models::brain::history::AnchorKind,
@@ -3111,14 +3111,14 @@ fn gate_14_memory_only_reload_empty_and_nonempty_context() {
 
 #[tokio::test]
 async fn gate_14_standalone_empty_and_nonempty_drain_replacement() {
-    use deskdive::{
+    use fixtures::inference::{Dialect, Peer, Standalone, read, send};
+    use freedive::{
         config::EpochSnapshot,
         models::{
             BrainEvent, BrainInput,
             brain::{EpochRotation, history::EpochRotationReason},
         },
     };
-    use fixtures::inference::{Dialect, Peer, Standalone, read, send};
     for empty in [false, true] {
         let peer = Peer::new(Dialect::Gemini, false).await;
         let mut client = Standalone::open(&peer);
@@ -3186,8 +3186,8 @@ async fn gate_14_standalone_empty_and_nonempty_drain_replacement() {
 }
 
 async fn gate_16_delayed_frame_ordering(path: Path) {
-    use deskdive::models::{BrainEvent, BrainInput, FrameView};
     use fixtures::inference::{Dialect, Peer, audio, continuation, image, read, send};
+    use freedive::models::{BrainEvent, BrainInput, FrameView};
     for dialect in [Dialect::Gemini, Dialect::OpenAi, Dialect::Qwen] {
         let peer = Peer::new(dialect, true).await;
         let (rig, _, tap, mut ws, _) = inference_owner(path, &peer, false).await;
@@ -3242,8 +3242,8 @@ async fn gate_16_delayed_frame_ordering(path: Path) {
 }
 
 async fn gate_16_unchanged_frame_and_local_first_barge_in(path: Path) {
-    use deskdive::models::{BrainEvent, BrainInput};
     use fixtures::inference::{Dialect, Peer, continuation, image, read, send};
+    use freedive::models::{BrainEvent, BrainInput};
     for barge_in in [false, true] {
         let peer = Peer::new(Dialect::OpenAi, true).await;
         let (rig, _, tap, mut ws, _) = inference_owner(path, &peer, true).await;
@@ -3315,8 +3315,8 @@ async fn gate_09_ipc_nonce_cannot_rebind_after_restart_at_same_endpoint() {
     rig.begin(caps.client_scope, 1).await;
     rig.shutdown().await;
     let restarted = Rig::native(Path::Local, app(ExecutionMode::Standard)).await;
-    let listener = deskdive::daemon::spawn_ipc_server(&endpoint, restarted.server.clone()).unwrap();
-    let new_host = deskdive::host::IpcHost::attach(client)
+    let listener = freedive::daemon::spawn_ipc_server(&endpoint, restarted.server.clone()).unwrap();
+    let new_host = freedive::host::IpcHost::attach(client)
         .await
         .unwrap()
         .unwrap();
@@ -3432,7 +3432,7 @@ async fn tap_rig(
     Arc<fixtures::semantic::Provider>,
     Arc<fixtures::semantic::Native>,
 ) {
-    use deskdive::desktop::semantic::SemanticCoordinator;
+    use freedive::desktop::semantic::SemanticCoordinator;
     let provider = Arc::new(fixtures::semantic::Provider::default());
     provider.entry_mode.store(2, Ordering::SeqCst);
     let io = Arc::new(Harness::default());
@@ -3461,8 +3461,8 @@ async fn read_tap_record(tap: &mut (impl tokio::io::AsyncRead + Unpin)) -> Vec<u
     timeout(WAIT, async {
         let len = tap.read_u32().await.unwrap() as usize;
         assert!(
-            len <= deskdive::surface::frame::MAX_PAYLOAD_BYTES
-                + deskdive::surface::frame::MAX_METADATA_BYTES
+            len <= freedive::surface::frame::MAX_PAYLOAD_BYTES
+                + freedive::surface::frame::MAX_METADATA_BYTES
                 + 6
         );
         let mut bytes = vec![0; len + 4];
@@ -3475,7 +3475,7 @@ async fn read_tap_record(tap: &mut (impl tokio::io::AsyncRead + Unpin)) -> Vec<u
 }
 
 async fn gate_29_live_tap_revoked_on_review_or_evidence_loss(path: Path) {
-    use deskdive::{overlay::FrameTapState, surface::ConnectionScope};
+    use freedive::{overlay::FrameTapState, surface::ConnectionScope};
     use tokio::io::AsyncReadExt;
     for cause in 0..3 {
         let (rig, provider, desktop) = tap_rig(path).await;
@@ -3529,7 +3529,7 @@ async fn gate_29_live_tap_revoked_on_review_or_evidence_loss(path: Path) {
 
 #[tokio::test(start_paused = true)]
 async fn gate_16_clean_ack_barrier_rejects_tap_and_retired_response() {
-    use deskdive::{
+    use freedive::{
         control::{ExecutionEpoch, ProposalOrigin, StepRef},
         models::{
             ConnectionId, ExchangeRef, FrameDelivery, FrameRecipient, FrameView,
@@ -3614,8 +3614,8 @@ async fn gate_16_clean_ack_barrier_rejects_tap_and_retired_response() {
 }
 
 async fn gate_13_owner_warm_continuity(path: Path) {
-    use deskdive::models::{BrainEvent, BrainInput};
     use fixtures::inference::{Dialect, Peer, read, send};
+    use freedive::models::{BrainEvent, BrainInput};
     let peer = Peer::new(Dialect::Gemini, false).await;
     let (rig, client, tap, mut ws, _) = inference_owner(path, &peer, true).await;
     for turn in 0..110 {
@@ -3717,8 +3717,8 @@ async fn gate_10_external_semantic_only_never_falls_back_to_pixels(path: Path) {
 }
 
 async fn gate_03_tool_free_unsolicited_click_refused(path: Path) {
-    use deskdive::models::BrainEvent;
     use fixtures::inference::{Dialect, Peer, read, send};
+    use freedive::models::BrainEvent;
     let peer = Peer::new(Dialect::OpenAi, false).await;
     let (rig, _, tap, mut ws, _) = inference_owner(path, &peer, false).await;
     loop {
@@ -3735,7 +3735,7 @@ async fn gate_03_tool_free_unsolicited_click_refused(path: Path) {
     peer.tool_click(&mut ws, "forbidden-active-call").await;
     let error = timeout(WAIT, async {
         loop {
-            if let deskdive::control::SessionEvent::Error(message) = events.recv().await.unwrap() {
+            if let freedive::control::SessionEvent::Error(message) = events.recv().await.unwrap() {
                 break message;
             }
         }

@@ -195,7 +195,7 @@ pub(super) fn credential(p: &ProviderConfig) -> Option<String> {
 }
 fn attach_reference(p: &mut ProviderConfig) {
     if credential(p).is_none() {
-        p.credential_name = Some(format!("DESKDIVE_{}", uuid::Uuid::new_v4().simple()))
+        p.credential_name = Some(format!("FREEDIVE_{}", uuid::Uuid::new_v4().simple()))
     }
 }
 pub(super) fn source(store: &EnvFileStore, p: &ProviderConfig) -> K {

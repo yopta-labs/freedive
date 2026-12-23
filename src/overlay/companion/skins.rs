@@ -314,7 +314,7 @@ impl SkinWorker {
         let shared = Arc::new((Mutex::new(Slot::default()), Condvar::new()));
         let worker = shared.clone();
         std::thread::Builder::new()
-            .name("deskdive-skins".into())
+            .name("freedive-skins".into())
             .spawn(move || {
                 let (slot, signal) = &*worker;
                 loop {

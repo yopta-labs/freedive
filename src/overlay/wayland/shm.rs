@@ -50,7 +50,7 @@ impl Buffers {
             .ok_or_else(|| backend("surface too large for wl_shm"))?;
         // SAFETY: a valid nul-terminated name is passed, and a non-negative
         // result is a fresh descriptor owned exclusively by this File.
-        let fd = unsafe { libc::memfd_create(c"deskdive-hud".as_ptr(), libc::MFD_CLOEXEC) };
+        let fd = unsafe { libc::memfd_create(c"freedive-hud".as_ptr(), libc::MFD_CLOEXEC) };
         if fd < 0 {
             return Err(backend(std::io::Error::last_os_error()));
         }

@@ -962,7 +962,7 @@ impl Owner {
             .await
             {
                 tracing::warn!(
-                    target: "deskdive::control::owner::dialogue",
+                    target: "freedive::control::owner::dialogue",
                     "voice_output_unavailable"
                 );
             }
@@ -1089,7 +1089,7 @@ impl Owner {
             .inspect(move |chunk| {
                 if let Err(error) = chunk {
                     tracing::warn!(
-                        target: "deskdive::control::owner::dialogue",
+                        target: "freedive::control::owner::dialogue",
                         "microphone_stopped"
                     );
                     let _ = events.send(SessionEvent::Error(error.to_string()));
@@ -1364,7 +1364,7 @@ impl Owner {
                 self.partial(String::new());
                 if let Some(Err(_)) = event {
                     tracing::warn!(
-                        target: "deskdive::control::owner::dialogue",
+                        target: "freedive::control::owner::dialogue",
                         "voice_input_stopped"
                     );
                 }

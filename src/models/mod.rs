@@ -666,14 +666,14 @@ mod tests {
             [profiles.gateway]
             adapter = "aggregate"
             endpoint = "https://router.example.com/v1"
-            api_key_env = "DESKDIVE_ROUTER_KEY"
+            api_key_env = "FREEDIVE_ROUTER_KEY"
             "#,
         )
         .unwrap();
 
         let profile = &config.profiles[&config.routing.brain];
         assert_eq!(profile.adapter, "aggregate");
-        assert_eq!(profile.api_key_env.as_deref(), Some("DESKDIVE_ROUTER_KEY"));
+        assert_eq!(profile.api_key_env.as_deref(), Some("FREEDIVE_ROUTER_KEY"));
         assert_eq!(config.routing.motor, "direct");
     }
 

@@ -401,21 +401,11 @@ impl AdapterDesktop {
         if let Some((w, h)) = request.max_size
             && (obs.frame.width() > w || obs.frame.height() > h)
         {
-            let scale =
-                (w as f64 / obs.frame.width() as f64).min(h as f64 / obs.frame.height() as f64);
-            let dim = move |n| (n as f64 * scale).round().max(1.) as u32;
             let pixels = obs.frame;
             obs.frame = Arc::new(
-                tokio::task::spawn_blocking(move || {
-                    image::imageops::resize(
-                        &*pixels,
-                        dim(pixels.width()),
-                        dim(pixels.height()),
-                        image::imageops::FilterType::Triangle,
-                    )
-                })
-                .await
-                .map_err(|_| DesktopError::Preflight(AdapterUnavailable))?,
+                tokio::task::spawn_blocking(move || crate::resize::fit(&pixels, w, h))
+                    .await
+                    .map_err(|_| DesktopError::Preflight(AdapterUnavailable))?,
             );
         }
         if self.surface.revoked() {

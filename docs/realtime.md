@@ -1,6 +1,8 @@
 # Realtime Exchanges, Lifecycle Capabilities, and Voice Output
 
-DeskDive keeps realtime voice/vision streaming deterministic by separating capability declaration, clean frame delivery synchronization, local-first cancellation, and playback precision.
+> Справка адаптирована из [DeskDive](https://github.com/lymvista/DeskDive/tree/0baa3fe55e14b1707b11973ef3cca96ea41c6b5a/docs). Актуальная установка и проверенные возможности FreeDive описаны в [README](../README.md).
+
+FreeDive keeps realtime voice/vision streaming deterministic by separating capability declaration, clean frame delivery synchronization, local-first cancellation, and playback precision.
 
 ## 1. Protocol-first capability declaration
 

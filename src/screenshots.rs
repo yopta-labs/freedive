@@ -203,7 +203,7 @@ pub fn stage_png(
     let (directory, dir) = open_directory(&configured)?;
     #[cfg(not(target_os = "linux"))]
     let dir = checked_directory(&configured)?;
-    let name = format!("deskdive-{}", Uuid::new_v4());
+    let name = format!("freedive-{}", Uuid::new_v4());
     let temp = dir.join(format!(".{name}.tmp"));
     let mut pending = PendingScreenshot {
         configured,

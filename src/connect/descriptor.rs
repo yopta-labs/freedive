@@ -1,6 +1,7 @@
 //! Registration formats for the compiled host table.
 use super::{
-    HostKind, edit_copilot_json, edit_json, edit_opencode_json, edit_standard_json, edit_toml,
+    HostKind, edit_copilot_json, edit_freehand_json, edit_json, edit_opencode_json,
+    edit_standard_json, edit_toml,
 };
 use std::{
     io,
@@ -10,6 +11,7 @@ use std::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HostFormat {
     StandardJson,
+    FreehandJson,
     CopilotJson,
     OpenCodeJson,
     CodexToml,
@@ -32,6 +34,11 @@ const HOST_DESCRIPTORS: &[HostDescriptor] = &[
         host: HostKind::Codex,
         format: HostFormat::CodexToml,
         relative_path: ".codex/config.toml",
+    },
+    HostDescriptor {
+        host: HostKind::Freehand,
+        format: HostFormat::FreehandJson,
+        relative_path: ".freehand/config.json",
     },
     HostDescriptor {
         host: HostKind::OpenCode,
@@ -65,6 +72,15 @@ impl HostKind {
 
     /// Resolve the config file: an explicit override wins, else the host default.
     pub(super) fn config_path(self, host_config: Option<&Path>) -> io::Result<PathBuf> {
+        if let Some(path) = host_config {
+            return Ok(path.to_owned());
+        }
+        if self == HostKind::Freehand
+            && let Ok(dir) = std::env::var("FREEHAND_HOME")
+            && !dir.trim().is_empty()
+        {
+            return Ok(Path::new(&dir).join("config.json"));
+        }
         let home = std::env::home_dir();
         if self == HostKind::GithubCopilot {
             return super::copilot_config_path(
@@ -73,12 +89,9 @@ impl HostKind {
                 home.as_deref(),
             );
         }
-        match host_config {
-            Some(path) => Ok(path.to_owned()),
-            None => Ok(home
-                .ok_or_else(|| io::Error::other("home directory unavailable"))?
-                .join(self.descriptor().relative_path)),
-        }
+        Ok(home
+            .ok_or_else(|| io::Error::other("home directory unavailable"))?
+            .join(self.descriptor().relative_path))
     }
 
     pub fn default_path(self) -> io::Result<PathBuf> {
@@ -94,6 +107,13 @@ pub(super) fn edit(
     let edit = match host.descriptor().format {
         HostFormat::CodexToml => return edit_toml(original.unwrap_or_default(), binary),
         HostFormat::StandardJson => edit_standard_json,
+        HostFormat::FreehandJson => {
+            // Freehand загружает config.json напрямую через serde_json без обработки BOM.
+            if original.is_some_and(|raw| raw.starts_with('\u{feff}')) {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            edit_freehand_json
+        }
         HostFormat::CopilotJson => edit_copilot_json,
         HostFormat::OpenCodeJson => edit_opencode_json,
     };
@@ -111,6 +131,7 @@ fn every_cli_host_has_one_descriptor_with_its_original_format_and_path() {
         let expected = match host {
             HostKind::ClaudeCode => (StandardJson, ".claude.json"),
             HostKind::Codex => (CodexToml, ".codex/config.toml"),
+            HostKind::Freehand => (FreehandJson, ".freehand/config.json"),
             HostKind::OpenCode => (OpenCodeJson, ".config/opencode/opencode.json"),
             HostKind::Cursor => (StandardJson, ".cursor/mcp.json"),
             HostKind::Antigravity => (StandardJson, ".gemini/config/mcp_config.json"),

@@ -1,4 +1,4 @@
-use deskdive::desktop::{DesktopError, InputSource, Rect, TextEntryEvidence};
+use freedive::desktop::{DesktopError, InputSource, Rect, TextEntryEvidence};
 #[path = "control_support.rs"]
 pub mod support;
 #[path = "../src/overlay/macos/viewport.rs"]
@@ -277,12 +277,12 @@ fn damage_across_displays_maps_both_source_and_destination() {
 mod tray_macos;
 
 #[cfg(not(target_os = "macos"))]
-use deskdive::overlay;
+use freedive::overlay;
 
 #[cfg(not(target_os = "macos"))]
 #[test]
 fn status_item_keeps_distinct_recording_tags_when_the_menu_refreshes() {
-    use deskdive::{
+    use freedive::{
         i18n::{I18nCatalog, Locale, MsgKey},
         recording::RecordingState,
     };
@@ -409,7 +409,7 @@ fn protected_key_down_guards_text_and_cmd_v_without_blocking_releases_or_control
 
 #[tokio::test]
 async fn tab_then_paste_and_successive_printable_keys_probe_the_current_focus() {
-    use deskdive::desktop::{DesktopBackend, FakeDesktop, Primitive};
+    use freedive::desktop::{DesktopBackend, FakeDesktop, Primitive};
 
     for sequence in [["Tab", "Meta", "v"], ["a", "Tab", "b"]] {
         let desktop = FakeDesktop::new();
@@ -453,7 +453,7 @@ async fn tab_then_paste_and_successive_printable_keys_probe_the_current_focus() 
 
 #[tokio::test]
 async fn interrupting_a_blocked_paste_probe_releases_on_the_same_loop_before_100_ms() {
-    use deskdive::desktop::{DesktopBackend, FakeDesktop, MouseButton, Primitive};
+    use freedive::desktop::{DesktopBackend, FakeDesktop, MouseButton, Primitive};
     use std::{
         sync::mpsc,
         time::{Duration, Instant},
@@ -830,7 +830,7 @@ fn input_view_and_fixture_use_the_correct_rect_dispatch_for_each_apple_abi() {
 // additionally use the actual MacDesktop, AX acquisition and Quartz event taps.
 #[test]
 fn quartz_ledger_retains_press_time_codes_and_failed_modifier_ups() {
-    use deskdive::desktop::PressedKeys;
+    use freedive::desktop::PressedKeys;
 
     // Include the native modifier mask in the saved stroke, just as Quartz does.
     let shift = (56_u16, 0x0002_0000_u64);
@@ -887,7 +887,7 @@ fn quartz_ledger_retains_press_time_codes_and_failed_modifier_ups() {
 
 #[test]
 fn quartz_physical_f8_latch_survives_injected_edges_and_autorepeat() {
-    use deskdive::desktop::{F8Edge, InputEvent, InputKind, PhysicalF8};
+    use freedive::desktop::{F8Edge, InputEvent, InputKind, PhysicalF8};
 
     let mut latch = PhysicalF8::default();
     let mut edge = |pid, data, pressed, repeat| {
@@ -982,7 +982,7 @@ async fn reviewed_dual_no_value_is_scoped_to_the_exact_focus_and_action() {
 
 mod entry_policy {
     use super::{TextEntryEvidence, protected, support};
-    use deskdive::{
+    use freedive::{
         control::{
             Action, ControlConfig, ControlHandle, ResultMsg, SessionState, UnknownTextFocus,
             Update, start_control,
@@ -1085,7 +1085,7 @@ mod entry_policy {
 
     #[tokio::test(start_paused = true)]
     async fn quartz_slow_motion_counts_net_backing_pixels_at_both_scales() {
-        use deskdive::control::PauseCause;
+        use freedive::control::PauseCause;
         use std::time::Duration;
         use tokio::time::Instant;
 
@@ -1420,7 +1420,7 @@ fn exclusion_proof_uses_all_native_windows_and_full_source_before_publication() 
 
 #[test]
 fn mixed_dpi_sources_and_application_ids_preserve_exclusion_boundaries() {
-    use deskdive::desktop::{AppCoverage, CheckResult, CoordinateMapper, MonitorInfo, semantic};
+    use freedive::desktop::{AppCoverage, CheckResult, CoordinateMapper, MonitorInfo, semantic};
     let monitors = vec![
         MonitorInfo {
             id: "retina".into(),
@@ -1519,7 +1519,7 @@ mod native_runtime {
         },
         event_source::{CGEventSource, CGEventSourceStateID as Source},
     };
-    use deskdive::{
+    use freedive::{
         control::{
             Action, HeldGroup, HeldInput, HeldKeys, Modifier, PauseCause, SessionState, Update,
             start_control,
@@ -1552,7 +1552,7 @@ mod native_runtime {
     };
     use tokio::time::{Instant, sleep, timeout};
 
-    const BUNDLE_ID: &str = "com.deskdive.w38.fixture";
+    const BUNDLE_ID: &str = "com.freedive.w38.fixture";
     const LIMITS: SnapshotLimits = SnapshotLimits {
         nodes: 64,
         depth: 8,
@@ -2426,7 +2426,7 @@ int main(int argc, const char **argv) {
                 // Other unidentified system windows can independently make a
                 // source uncertain. Compare with a nonmatching exclusion policy.
                 let baseline =
-                    desktop().app_coverage(other.bounds, &["com.deskdive.w38.absent".into()]);
+                    desktop().app_coverage(other.bounds, &["com.freedive.w38.absent".into()]);
                 assert_ne!(baseline, AppCoverage::Excluded);
                 assert_eq!(excluded.app_coverage(other.bounds, &apps), baseline);
                 match baseline {
@@ -2446,7 +2446,7 @@ int main(int argc, const char **argv) {
         let window = fixture.launch(&initial.monitors[0].id, false, false);
         let native = desktop();
         let frame = focused_frame(&native, &window.id, &window.display).await;
-        let apps = ["com.deskdive.w38.absent".into()];
+        let apps = ["com.freedive.w38.absent".into()];
         assert_eq!(native.app_coverage(frame.bounds, &[]), AppCoverage::Covered);
         native.configure_exclusions(&apps).unwrap();
         assert_eq!(
@@ -2737,14 +2737,14 @@ int main(int argc, const char **argv) {
     #[test]
     #[ignore = "Stage 9: Aqua, real AX calls and permanently blocked native workers in a child"]
     fn native_ax_permanent_hang_containment() {
-        const CHILD: &str = "DESKDIVE_W38_AX_HANG_WINDOW";
+        const CHILD: &str = "FREEDIVE_W38_AX_HANG_WINDOW";
         if let Ok(id) = std::env::var(CHILD) {
-            let display = std::env::var("DESKDIVE_W38_AX_HANG_DISPLAY").unwrap();
-            let pid = std::env::var("DESKDIVE_W38_AX_HANG_PID")
+            let display = std::env::var("FREEDIVE_W38_AX_HANG_DISPLAY").unwrap();
+            let pid = std::env::var("FREEDIVE_W38_AX_HANG_PID")
                 .unwrap()
                 .parse()
                 .unwrap();
-            let proof = std::env::var_os("DESKDIVE_W38_AX_HANG_PROOF").unwrap();
+            let proof = std::env::var_os("FREEDIVE_W38_AX_HANG_PROOF").unwrap();
             tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
@@ -2766,12 +2766,12 @@ int main(int argc, const char **argv) {
                     "--test-threads=1",
                 ])
                 .env(CHILD, &window.id)
-                .env("DESKDIVE_W38_AX_HANG_DISPLAY", &window.display)
+                .env("FREEDIVE_W38_AX_HANG_DISPLAY", &window.display)
                 .env(
-                    "DESKDIVE_W38_AX_HANG_PID",
+                    "FREEDIVE_W38_AX_HANG_PID",
                     window.process.0.id().to_string(),
                 )
-                .env("DESKDIVE_W38_AX_HANG_PROOF", &proof)
+                .env("FREEDIVE_W38_AX_HANG_PROOF", &proof)
                 .spawn()
                 .unwrap(),
         );
@@ -2999,12 +2999,12 @@ int main(int argc, const char **argv) {
     #[ignore = "Stage 9: build the stripped release binary with cargo build --locked --release"]
     fn native_stripped_binary_baseline() {
         native_release_profile_preserves_the_stripped_footprint_contract();
-        let binary = Path::new(env!("CARGO_BIN_EXE_deskdive"))
+        let binary = Path::new(env!("CARGO_BIN_EXE_freedive"))
             .parent()
             .unwrap()
             .parent()
             .unwrap()
-            .join("release/deskdive");
+            .join("release/freedive");
         let mut file =
             fs::File::open(&binary).expect("build the native release binary before measuring");
         let mut magic = [0; 4];
@@ -3016,7 +3016,7 @@ int main(int argc, const char **argv) {
         let attribution =
             bytes > 19 * MIB || (cfg!(target_arch = "aarch64") && bytes > ARM64_V042 + 2 * MIB);
         eprintln!(
-            "macOS {} stripped DeskDive: {bytes} B ({:.3} MiB); attribution review required={attribution}",
+            "macOS {} stripped FreeDive: {bytes} B ({:.3} MiB); attribution review required={attribution}",
             std::env::consts::ARCH,
             bytes as f64 / MIB as f64
         );

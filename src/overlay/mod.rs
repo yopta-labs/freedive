@@ -85,7 +85,7 @@ pub fn platform_overlay_with_options(
     Ok(std::sync::Arc::new(NativeOverlay::with_options(options)?))
 }
 
-/// True when DeskDive will drive native Wayland. A Wayland desktop driven
+/// True when FreeDive will drive native Wayland. A Wayland desktop driven
 /// through XWayland uses the X11 HUD like any X11 session.
 #[cfg(target_os = "linux")]
 fn uses_native_wayland(outcome: &crate::session::Outcome) -> bool {

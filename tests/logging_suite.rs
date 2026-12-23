@@ -1,6 +1,6 @@
 //! Exercise process-global filters and the real worker in fresh processes.
 //! No test changes HOME, subscriber state or panic hooks in the parent runner.
-use deskdive::{
+use freedive::{
     config::{AppConfig, UplinkConfig, UplinkKind},
     control::{self, Action, Update},
     daemon::{IpcRequest, IpcResponse},
@@ -22,9 +22,9 @@ use tempfile::tempdir;
 #[path = "control_support.rs"]
 pub mod support;
 
-const BIN: &str = env!("CARGO_BIN_EXE_deskdive");
+const BIN: &str = env!("CARGO_BIN_EXE_freedive");
 const PRIVATE: &str = "PRIVATE_CANARY";
-const CHILD: &str = "DESKDIVE_LOG_CASE";
+const CHILD: &str = "FREEDIVE_LOG_CASE";
 
 fn isolated(exe: impl AsRef<std::ffi::OsStr>, home: &Path) -> Command {
     let mut cmd = Command::new(exe);
@@ -32,8 +32,8 @@ fn isolated(exe: impl AsRef<std::ffi::OsStr>, home: &Path) -> Command {
         .env("USERPROFILE", home)
         .env_remove("DISPLAY")
         .env_remove("WAYLAND_DISPLAY")
-        .env_remove("DESKDIVE_SESSION")
-        .env_remove("DESKDIVE_DAEMON_BOOTSTRAP")
+        .env_remove("FREEDIVE_SESSION")
+        .env_remove("FREEDIVE_DAEMON_BOOTSTRAP")
         .env_remove("RUST_LOG")
         .stdin(Stdio::null());
     cmd
@@ -126,9 +126,9 @@ fn default_is_warn() {
         &LoggingSettings::default().level,
         None,
         || {
-            tracing::info!(target:"deskdive::cli","quiet");
-            tracing::warn!(target:"deskdive::desktop","visible");
-            tracing::error!(target:"deskdive::daemon","failure");
+            tracing::info!(target:"freedive::cli","quiet");
+            tracing::warn!(target:"freedive::desktop","visible");
+            tracing::error!(target:"freedive::daemon","failure");
         },
     ) else {
         return;
@@ -143,17 +143,17 @@ fn domain_aliases_expand() {
     let Some(log) = capture("domain_aliases_expand", spec, None, || {
         macro_rules! send { ($($target:literal),+) => {$(tracing::debug!(target:$target,"alias");)+}; }
         send!(
-            "deskdive::cli",
-            "deskdive::mcp",
-            "deskdive::fluidity",
-            "deskdive::control::owner",
-            "deskdive::surface",
-            "deskdive::models::brain",
-            "deskdive::audio",
-            "deskdive::overlay",
-            "deskdive::telemetry"
+            "freedive::cli",
+            "freedive::mcp",
+            "freedive::fluidity",
+            "freedive::control::owner",
+            "freedive::surface",
+            "freedive::models::brain",
+            "freedive::audio",
+            "freedive::overlay",
+            "freedive::telemetry"
         );
-        tracing::trace!(target:"deskdive::cli","disabled");
+        tracing::trace!(target:"freedive::cli","disabled");
     }) else {
         return;
     };
@@ -166,10 +166,10 @@ fn rust_log_raw_targets() {
     let Some(log) = capture(
         "rust_log_raw_targets",
         "off",
-        Some("deskdive::daemon::uplink=debug"),
+        Some("freedive::daemon::uplink=debug"),
         || {
-            tracing::debug!(target:"deskdive::daemon::uplink","visible");
-            tracing::debug!(target:"deskdive::daemon::server","different");
+            tracing::debug!(target:"freedive::daemon::uplink","visible");
+            tracing::debug!(target:"freedive::daemon::server","different");
         },
     ) else {
         return;
@@ -185,8 +185,8 @@ fn third_party_trace_is_suppressed() {
         Some("trace"),
         || {
             tracing::trace!(target:"reqwest::connect",body=PRIVATE,"wire");
-            tracing::error!(target:"deskdive_external",body=PRIVATE,"foreign");
-            tracing::trace!(target:"deskdive::models","owned");
+            tracing::error!(target:"freedive_external",body=PRIVATE,"foreign");
+            tracing::trace!(target:"freedive::models","owned");
         },
     ) else {
         return;
@@ -232,17 +232,17 @@ fn precedence_is_per_setting() {
         binary(home)
             .arg("--config")
             .arg(&cfg)
-            .env("RUST_LOG", "deskdive::cli=debug")
+            .env("RUST_LOG", "freedive::cli=debug")
             .args(["usage", "--log", "error", "--log-file", "override.log"])
             .output()
             .unwrap(),
     );
     assert!(
-        fs::read_to_string(home.join(".config/deskdive/run/override.log"))
+        fs::read_to_string(home.join(".config/freedive/run/override.log"))
             .unwrap()
-            .contains("DEBUG deskdive::cli")
+            .contains("DEBUG freedive::cli")
     );
-    deskdive::config::persist::save_runtime_settings(&cfg, &Default::default()).unwrap();
+    freedive::config::persist::save_runtime_settings(&cfg, &Default::default()).unwrap();
     assert!(
         fs::read_to_string(cfg)
             .unwrap()
@@ -297,7 +297,7 @@ async fn ui_leaves_configured_log_available_for_daemon() {
     };
     // SAFETY: poll receives a single live descriptor and a writable entry.
     assert_eq!(unsafe { libc::poll(&mut poll, 1, 5000) }, 1);
-    let log = home.join(".config/deskdive/run/daemon.log");
+    let log = home.join(".config/freedive/run/daemon.log");
     assert!(!log.with_extension("log.lock").exists());
     checked(probe(NAME, home).output().unwrap());
     assert!(log.exists() && ui.try_wait().unwrap().is_none());
@@ -307,7 +307,7 @@ async fn ui_leaves_configured_log_available_for_daemon() {
 #[cfg(unix)]
 #[tokio::test]
 async fn daemon_stop_reaches_ipc_even_if_the_log_cannot_open() {
-    use deskdive::{
+    use freedive::{
         daemon::{DaemonServer, spawn_ipc_server},
         overlay::FakeOverlay,
         telemetry::JsonlLedger,
@@ -327,7 +327,7 @@ async fn daemon_stop_reaches_ipc_even_if_the_log_cannot_open() {
         )
         .unwrap();
         let task = spawn_ipc_server(
-            home.join(".config/deskdive/run/deskdive.sock"),
+            home.join(".config/freedive/run/freedive.sock"),
             server.clone(),
         )
         .unwrap();
@@ -414,10 +414,10 @@ fn uplink() -> UplinkConfig {
 }
 
 fn media() -> (
-    deskdive::surface::frame::LocalFrame,
-    deskdive::audio::AudioTapFrame,
+    freedive::surface::frame::LocalFrame,
+    freedive::audio::AudioTapFrame,
 ) {
-    use deskdive::{
+    use freedive::{
         audio::AudioTap,
         surface::{SurfaceBindingRef, frame::*},
     };
@@ -454,7 +454,7 @@ fn media() -> (
 
 #[test]
 fn debug_sensitive_types() {
-    use deskdive::{
+    use freedive::{
         config::*, control::*, desktop::semantic::SemanticNode, desktop::*, subprocess::*,
     };
     let (frame, audio) = media();
@@ -603,7 +603,7 @@ fn credential_canaries() {
             "sig=",
         ] {
             let value = format!("{prefix}{PRIVATE}");
-            tracing::warn!(target:"deskdive::cli",value,"credential");
+            tracing::warn!(target:"freedive::cli",value,"credential");
         }
     }) else {
         return;
@@ -615,7 +615,7 @@ fn credential_canaries() {
 #[test]
 fn header_and_url_canaries() {
     let Some(log) = capture("header_and_url_canaries", "trace", None, || {
-        tracing::warn!(target:"deskdive::models",authorization=PRIVATE,cookie=PRIVATE,
+        tracing::warn!(target:"freedive::models",authorization=PRIVATE,cookie=PRIVATE,
             endpoint="https://user:PRIVATE_CANARY@localhost/v1?api_key=PRIVATE_CANARY#PRIVATE_CANARY",
             header="X-API-Key: PRIVATE_CANARY\r\nProxy-Authorization: Basic PRIVATE_CANARY","request");
     }) else {
@@ -632,7 +632,7 @@ fn path_canaries() {
         let guard = install("warn", LogFormat::Text, None, 0);
         let home = std::env::home_dir().unwrap();
         let path = home.join("safe");
-        tracing::warn!(target:"deskdive::cli",path=%path.display(),
+        tracing::warn!(target:"freedive::cli",path=%path.display(),
             unix=?BrainInput::Text("/home/PRIVATE_CANARY/config".into()),
             windows=?BrainInput::Text(r"C:\Users\PRIVATE_CANARY\config".into()),"paths");
         guard.shutdown();
@@ -661,7 +661,7 @@ fn path_canaries() {
 #[test]
 fn acp_launch_canaries() {
     let Some(log) = capture("acp_launch_canaries", "warn", None, || {
-        let agent = deskdive::daemon::uplink::from_config(&uplink()).unwrap();
+        let agent = freedive::daemon::uplink::from_config(&uplink()).unwrap();
         let error = current()
             .block_on(agent.prompt(PRIVATE.into()))
             .unwrap_err();
@@ -686,7 +686,7 @@ fn acp_launch_canaries() {
 fn media_canaries() {
     let Some(log) = capture("media_canaries", "trace", None, || {
         let (frame, audio) = media();
-        tracing::debug!(target:"deskdive::audio",?frame,?audio,video=?BrainInput::Audio(vec![31415;12]),
+        tracing::debug!(target:"freedive::audio",?frame,?audio,video=?BrainInput::Audio(vec![31415;12]),
             speech=?SpeechEvent::Audio(vec![31415;12]),"media");
     }) else {
         return;
@@ -700,8 +700,8 @@ fn line_integrity() {
     if std::env::var_os(CHILD).is_some() {
         let format = std::env::var("FORMAT").unwrap().parse().unwrap();
         let guard = install("trace", format, None, 0);
-        tracing::info!(target:"deskdive::logging",value="abc\r\nFAKE\0\x1b[31m\x1b]0;evil\x07\u{0085}\u{2028}\u{2029}","one");
-        tracing::info!(target:"deskdive::logging",value="💡".repeat(512),"two");
+        tracing::info!(target:"freedive::logging",value="abc\r\nFAKE\0\x1b[31m\x1b]0;evil\x07\u{0085}\u{2028}\u{2029}","one");
+        tracing::info!(target:"freedive::logging",value="💡".repeat(512),"two");
         guard.shutdown();
         return;
     }
@@ -732,7 +732,7 @@ fn line_integrity() {
 #[test]
 fn legitimate_diagnostics_survive() {
     let Some(log) = capture("legitimate_diagnostics_survive", "info", None, || {
-        tracing::info!(target:"deskdive::control",keyboard=true,token_count=5415,authorization_required=false,
+        tracing::info!(target:"freedive::control",keyboard=true,token_count=5415,authorization_required=false,
             os_error=5,http_status=400,rpc_code=-32602,elapsed_us=123456_u128,session_tag="a73fb77d", "admission");
     }) else {
         return;
@@ -749,26 +749,6 @@ fn legitimate_diagnostics_survive() {
 }
 
 async fn provider(dev: bool, success: bool) -> (Output, String) {
-    #[cfg(target_os = "macos")]
-    let _capture_guard = {
-        use deskdive::desktop::{DesktopBackend, MacDesktop};
-        static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-        static WARM: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
-        let guard = LOCK.lock().await;
-        WARM.get_or_init(|| async {
-            if let Ok(desktop) = MacDesktop::new()
-                && desktop.capabilities().capture
-            {
-                for _ in 0..2 {
-                    if desktop.observe(Default::default()).await.is_ok() {
-                        break;
-                    }
-                }
-            }
-        })
-        .await;
-        guard
-    };
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
     let home = tempdir().unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -793,7 +773,14 @@ endpoint="http://{}/PRIVATE_CANARY/v1"
         .arg(&log)
         .arg("--config")
         .arg(file)
-        .args(["run", "--headless", "--text-only", "--prompt", PRIVATE]);
+        .args([
+            "run",
+            "--headless",
+            "--no-desktop",
+            "--text-only",
+            "--prompt",
+            PRIVATE,
+        ]);
     if dev {
         cmd.arg("--dev");
     }
@@ -844,7 +831,7 @@ async fn provider_error_canaries() {
         .find(|r| r["fields"]["message"] == "command_failed")
         .expect("terminal failure");
     assert_eq!(failed["fields"]["http_status"], 400);
-    assert_eq!(failed["target"], "deskdive::control");
+    assert_eq!(failed["target"], "freedive::control");
     assert!(failed["fields"]["session_tag"].is_string());
 }
 
@@ -939,9 +926,9 @@ fn events_are_independent() {
             cfg.session_events.enabled = true;
             let control = io.start_with_config(cfg).await;
             let reader = control.session_events().await.unwrap();
-            use deskdive::session_events::SessionEventStream;
+            use freedive::session_events::SessionEventStream;
             let before = reader.read_after(0);
-            tracing::debug!(target:"deskdive::control","only_operational");
+            tracing::debug!(target:"freedive::control","only_operational");
             assert_eq!(before, reader.read_after(0));
             control.pause().await.unwrap();
             let events = reader.read_after(0);
@@ -1013,7 +1000,7 @@ fn rotate(name: &str, root: &Path) -> bool {
         let lock = path.with_extension("lock");
         let guard = install("info", LogFormat::Jsonl, Some(path), 4096);
         for index in 0..115 {
-            tracing::info!(target:"deskdive::daemon",index,padding="ABCDEFGHIJKLMNOPQRSTUVWXYZ","rotation");
+            tracing::info!(target:"freedive::daemon",index,padding="ABCDEFGHIJKLMNOPQRSTUVWXYZ","rotation");
         }
         guard.shutdown();
         // Wait for the detached writer thread to finish rotating before the child exits.
@@ -1137,7 +1124,7 @@ fn diskless_creates_no_logs() {
             .unwrap(),
     );
     assert_eq!(json(&out)["logs"], serde_json::json!([]));
-    for path in [&log, &home.join(".config/deskdive/run/daemon.log")] {
+    for path in [&log, &home.join(".config/freedive/run/daemon.log")] {
         assert!(!path.exists() && !path.with_extension("log.lock").exists());
     }
 }
@@ -1148,7 +1135,7 @@ fn full_queue_drops() {
         // Hold the worker's actual sink while filling the bounded queue.
         let _stall = io::stderr().lock();
         for i in 0..1024 {
-            tracing::trace!(target:"deskdive::logging",i,"queued");
+            tracing::trace!(target:"freedive::logging",i,"queued");
         }
     }) else {
         return;
@@ -1166,7 +1153,7 @@ fn shutdown_is_bounded() {
     if std::env::var_os(CHILD).is_some() {
         let guard = install("info", LogFormat::Text, None, 0);
         let stall = io::stderr().lock();
-        tracing::info!(target:"deskdive::cli","stalled");
+        tracing::info!(target:"freedive::cli","stalled");
         let started = Instant::now();
         guard.shutdown();
         let elapsed = started.elapsed();
@@ -1259,7 +1246,7 @@ fn takeover_is_independent() {
                     .iter()
                     .filter(|r| r["fields"]["message"] == "observation_rejected");
                 let rejection = rejected.next().expect("debug rejection");
-                assert_eq!(rejection["target"], "deskdive::control");
+                assert_eq!(rejection["target"], "freedive::control");
                 assert_eq!(rejection["fields"]["stage"], "owner_reject");
                 assert_eq!(rejection["fields"]["kind"], "stale_observation");
                 assert_eq!(rejection["fields"]["from_brain"], false);

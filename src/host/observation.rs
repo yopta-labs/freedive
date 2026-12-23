@@ -1,5 +1,5 @@
 //! Compare the exact viewport before JPEG quantization, independently of FrameGate.
-use image::{DynamicImage, RgbaImage, imageops};
+use image::{RgbaImage, imageops};
 use std::sync::{
     Arc, Mutex, Weak,
     atomic::{AtomicU64, Ordering},
@@ -318,7 +318,7 @@ impl ObserveToken {
 // IPC v2's full observation has only a JPEG and desktop metadata. A private
 // APP15 segment after JFIF keeps it a decodable JPEG and the server stateless.
 // Only differential reads emit this segment. Never send it on to the model.
-const TAG: &[u8] = b"DeskDive\x01";
+const TAG: &[u8] = b"FreeDive\x01";
 const MAX_TOKEN: usize = 1024;
 
 fn after_jfif(jpeg: &[u8]) -> Option<usize> {
@@ -386,13 +386,17 @@ pub(super) fn crop(
         bounds.height,
         frame.height(),
     );
+    if let Some((w, h)) = max_size
+        && (width > w || height > h)
+        && (x, y, width, height) == (0, 0, frame.width(), frame.height())
+    {
+        return crate::resize::fit(frame, w, h);
+    }
     let cropped = imageops::crop_imm(frame, x, y, width, height).to_image();
     if let Some((w, h)) = max_size
         && (width > w || height > h)
     {
-        return DynamicImage::ImageRgba8(cropped)
-            .resize(w, h, imageops::FilterType::Triangle)
-            .into_rgba8();
+        return crate::resize::fit(&cropped, w, h);
     }
     cropped
 }

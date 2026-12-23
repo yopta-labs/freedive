@@ -11,9 +11,9 @@ from vla_protocol import messages as wire
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosedError, InvalidStatus
 
-from deskdive_dexter.model import Prediction
-from deskdive_dexter.server import serve
-from deskdive_dexter.vision import VisionCache
+from freedive_dexter.model import Prediction
+from freedive_dexter.server import serve
+from freedive_dexter.vision import VisionCache
 
 DISPLAY = {"x": 0, "y": 0, "w": 1920, "h": 1080}
 VIEW = {"x": 50, "y": 120, "w": 128, "h": 96}

@@ -581,7 +581,7 @@ async fn measure_vla(samples: &mut Vec<Sample>, motor: &dyn Motor, frames: Input
     samples.push(session);
 }
 
-// DeskDive's local OS-GUI-20 script. Exercise the full control path in five
+// FreeDive's local OS-GUI-20 script. Exercise the full control path in five
 // regions without typing, clicking or launching applications.
 fn gui_tasks() -> impl Iterator<Item = (&'static str, Action)> {
     [

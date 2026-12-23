@@ -3,7 +3,7 @@ mod protected;
 #[path = "control_support.rs"]
 pub mod support;
 
-use deskdive::{
+use freedive::{
     control::*,
     desktop::*,
     host::{Host, LocalHost, ObserveResult},
@@ -49,8 +49,8 @@ impl DesktopBackend for Desktop {
     }
     fn preflight<'a>(
         &'a self,
-        target: &'a deskdive::desktop::TargetBinding,
-    ) -> BoxFuture<'a, deskdive::desktop::CheckResult> {
+        target: &'a freedive::desktop::TargetBinding,
+    ) -> BoxFuture<'a, freedive::desktop::CheckResult> {
         self.io.preflight(target)
     }
     fn events(&self) -> BoxStream<'static, Result<InputEvent, DesktopError>> {
@@ -201,7 +201,7 @@ fn text_inputs() -> [Update; 6] {
 
 #[test]
 fn shift_insert_is_protected_entry_for_key_and_hold_on_both_surface_kinds() {
-    use deskdive::control::policy::PolicyAction;
+    use freedive::control::policy::PolicyAction;
     let chord = vec!["sHiFt".into(), "INSERT".into()];
     let hold = HoldSpec {
         inputs: HeldGroup::Keys {
@@ -334,7 +334,7 @@ async fn only_dual_ax_no_value_can_offer_a_named_review() {
     assert_eq!(details.application.as_deref(), Some("Editor"));
     assert_eq!(
         details.action,
-        deskdive::overlay::ReviewAction::Text { characters: 1 }
+        freedive::overlay::ReviewAction::Text { characters: 1 }
     );
     assert!(io.applied.lock().unwrap().is_empty());
 }
@@ -439,7 +439,7 @@ async fn protected_entry_does_not_publish_proposal_or_admission_capture() {
 
 #[tokio::test]
 async fn protected_confirmation_erases_canonical_payload_but_retires_id() {
-    use deskdive::host::{
+    use freedive::host::{
         ActRequest, ExternalAction, ExternalReply, ExternalRequest as R, RequestId, RequestState,
         SubmissionOutcome,
     };
@@ -769,7 +769,7 @@ async fn external_policy_required_review_without_trusted_overlay_returns_confirm
 {
     let io = Arc::new(Harness::default());
     let mut cfg = config();
-    cfg.policy.external = Some(deskdive::config::ExternalPolicy {
+    cfg.policy.external = Some(freedive::config::ExternalPolicy {
         program: "/bin/sh".into(),
         args: vec![
             "-c".into(),
@@ -802,8 +802,8 @@ async fn external_policy_required_review_without_trusted_overlay_returns_confirm
                 event.fact,
                 SessionFact::PolicyEvaluated {
                     decision: PolicyDecision::RequireReview {
-                        source: deskdive::control::policy::ReviewSource::ExternalEvaluator,
-                        reason: deskdive::control::policy::ReviewReason::EvaluatorRequested,
+                        source: freedive::control::policy::ReviewSource::ExternalEvaluator,
+                        reason: freedive::control::policy::ReviewReason::EvaluatorRequested,
                     },
                     ..
                 }
@@ -1294,7 +1294,7 @@ async fn invalid_steps_and_zero_timeout_are_rejected_before_desktop_work() {
 
 #[tokio::test(start_paused = true)]
 async fn unverified_and_stale_clicks_preserve_the_prompt_and_allow_an_immediate_answer() {
-    use deskdive::overlay::ReviewActivation;
+    use freedive::overlay::ReviewActivation;
 
     let io = Arc::new(Harness::default());
     let control = io.start().await;
@@ -1928,7 +1928,7 @@ async fn excluded_apps_reject_the_full_source_before_roi_or_differential_publica
 
 #[test]
 fn excluded_or_unidentified_application_cannot_start_semantic_traversal() {
-    use deskdive::desktop::semantic::{SnapshotBuilder, SnapshotLimits};
+    use freedive::desktop::semantic::{SnapshotBuilder, SnapshotLimits};
     let binding = FakeDesktop::new().binding().reference;
     let limits = SnapshotLimits {
         nodes: 8,

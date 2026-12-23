@@ -193,7 +193,7 @@ mod os {
         ));
         let sender = actions.clone();
         let Ok(thread) = thread::Builder::new()
-            .name("deskdive-tray".into())
+            .name("freedive-tray".into())
             .spawn(move || {
                 run(ready, status, sender, items);
             })
@@ -379,7 +379,7 @@ mod os {
             let class = WNDCLASSW {
                 lpfnWndProc: Some(procedure),
                 hInstance: GetModuleHandleW(null()),
-                lpszClassName: w!("DeskDive.Tray"),
+                lpszClassName: w!("FreeDive.Tray"),
                 ..Default::default()
             };
             if restart == 0

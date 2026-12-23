@@ -17,11 +17,11 @@ use tokio::{
 };
 
 fn release(home: &Path, asset: &str, payload: &[u8]) -> (Vec<u8>, String) {
-    fs::write(home.join("deskdive"), payload).unwrap();
+    fs::write(home.join("freedive"), payload).unwrap();
     let tar = Command::new("tar")
         .current_dir(home)
         .env_clear()
-        .args(["-czf", asset, "deskdive"])
+        .args(["-czf", asset, "freedive"])
         .output()
         .unwrap();
     assert!(tar.status.success(), "{tar:?}");
@@ -52,9 +52,9 @@ async fn install(home: &Path, asset: &str, archive: &[u8], sums: &str) -> Output
         .env_clear()
         .env("HOME", home)
         .env("PATH", "/usr/bin:/bin")
-        .env("DESKDIVE_INSTALL_DIR", home.join("bin"))
-        .env("DESKDIVE_BASE_URL", base)
-        .env("DESKDIVE_NO_BUILD", "1")
+        .env("FREEDIVE_INSTALL_DIR", home.join("bin"))
+        .env("FREEDIVE_BASE_URL", base)
+        .env("FREEDIVE_NO_BUILD", "1")
         .kill_on_drop(true)
         .output();
     tokio::pin!(installer);
@@ -88,7 +88,7 @@ async fn sha256sums_requires_exactly_one_matching_entry() {
     let root = tempfile::tempdir().unwrap();
     let home = root.path();
     let bin = home.join("bin");
-    let installed = bin.join("deskdive");
+    let installed = bin.join("freedive");
     let previous = b"#!/bin/sh\necho original\n";
     let replacement = b"#!/bin/sh\necho updated\n";
     fs::create_dir(&bin).unwrap();
@@ -100,7 +100,7 @@ async fn sha256sums_requires_exactly_one_matching_entry() {
     } else {
         "apple-darwin"
     };
-    let asset = format!("deskdive-{ARCH}-{platform}.tar.gz");
+    let asset = format!("freedive-{ARCH}-{platform}.tar.gz");
     let (archive, checksum) = release(home, &asset, replacement);
     let limit = Duration::from_secs(30);
     let digest = checksum.split_whitespace().next().unwrap();

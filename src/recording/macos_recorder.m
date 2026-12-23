@@ -172,7 +172,7 @@ int dd_recorder_probe(void) {
     _protected = masked;
     _lastPTS = kCMTimeInvalid;
     _resumed = kCMTimeZero;
-    queue = dispatch_queue_create("deskdive.recording.media", DISPATCH_QUEUE_SERIAL);
+    queue = dispatch_queue_create("freedive.recording.media", DISPATCH_QUEUE_SERIAL);
     _stream = [[SCStream alloc] initWithFilter:filter configuration:config delegate:self];
     if (![_stream addStreamOutput:self type:SCStreamOutputTypeScreen sampleHandlerQueue:queue error:NULL]) {
         _stream = nil;

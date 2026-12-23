@@ -54,22 +54,22 @@ unsafe extern "C" {
 type InputCallback =
     unsafe extern "C" fn(*const c_void, Id, u32, *const u8, usize, TextRange, TextRange);
 unsafe extern "C" {
-    fn deskdive_input_install(window: Id, context: *const c_void, send: InputCallback);
-    fn deskdive_input_sync(
+    fn freedive_input_install(window: Id, context: *const c_void, send: InputCallback);
+    fn freedive_input_sync(
         window: Id,
         bytes: *const u8,
         length: usize,
         marked: TextRange,
         selected: TextRange,
     );
-    fn deskdive_input_anchor(window: Id, local: CGRect);
-    fn deskdive_input_focus(window: Id, editing: bool, discard: bool) -> bool;
+    fn freedive_input_anchor(window: Id, local: CGRect);
+    fn freedive_input_focus(window: Id, editing: bool, discard: bool) -> bool;
 }
 
 fn sync_document(window: Id, editor: &Editor) {
     let (text, marked, selected) = editor.document();
     unsafe {
-        deskdive_input_sync(window, text.as_ptr(), text.len(), marked, selected);
+        freedive_input_sync(window, text.as_ptr(), text.len(), marked, selected);
     }
 }
 
@@ -302,7 +302,7 @@ fn command_class() -> Result<Id, OverlayError> {
     extern "C" fn can_key(_: Id, _: Id) -> ObjcBool {
         YES
     }
-    let name = c"DeskDiveCommandPanel";
+    let name = c"FreeDiveCommandPanel";
     let existing = class(name);
     if !existing.is_null() {
         return Ok(existing);
@@ -323,7 +323,7 @@ fn command_class() -> Result<Id, OverlayError> {
             ) == NO
             || class_addMethod(
                 cls,
-                sel_registerName(c"deskdiveGeometryChanged:".as_ptr()),
+                sel_registerName(c"freediveGeometryChanged:".as_ptr()),
                 geometry_changed as *const c_void,
                 c"v@:@".as_ptr(),
             ) == NO
@@ -372,7 +372,7 @@ impl Panel {
                     (workspace, NSWorkspaceActiveSpaceDidChangeNotification),
                 ] {
                     msg!(source,c"addObserver:selector:name:object:",(),Id=>p,
-                        Id=>sel_registerName(c"deskdiveGeometryChanged:".as_ptr()),Id=>notification,Id=>null_mut());
+                        Id=>sel_registerName(c"freediveGeometryChanged:".as_ptr()),Id=>notification,Id=>null_mut());
                 }
             }
             msg!(p, c"setReleasedWhenClosed:", (), ObjcBool => NO);
@@ -689,7 +689,7 @@ impl Windows {
         let pill = Surface::new(true)?;
         let editor = Rc::new(RefCell::new(Editor::default()));
         unsafe {
-            deskdive_input_install(pill.window.0, Rc::as_ptr(&editor).cast(), input_event);
+            freedive_input_install(pill.window.0, Rc::as_ptr(&editor).cast(), input_event);
         }
         Ok(Self {
             canvas: Panel::new(true, false)?,
@@ -810,7 +810,7 @@ impl Windows {
                 placement.bounds.size.height,
                 placement.scale,
             );
-            unsafe { deskdive_input_anchor(self.pill.window.0, rect(x, y, width, height)) };
+            unsafe { freedive_input_anchor(self.pill.window.0, rect(x, y, width, height)) };
         }
         self.face = f.face;
         self.pointer.region = f.pill_input.map(|s| s.rect);
@@ -926,7 +926,7 @@ impl Windows {
             )
         });
         unsafe {
-            deskdive_input_focus(self.pill.window.0, false, !temporary);
+            freedive_input_focus(self.pill.window.0, false, !temporary);
         }
     }
 
@@ -961,7 +961,7 @@ impl Windows {
         unsafe {
             msg!(window, c"makeKeyWindow", ());
             if msg!(window, c"isKeyWindow", ObjcBool) == NO
-                || !deskdive_input_focus(window, true, false)
+                || !freedive_input_focus(window, true, false)
             {
                 self.blur(false);
                 msg!(window, c"resignKeyWindow", ());

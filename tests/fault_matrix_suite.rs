@@ -88,8 +88,6 @@ async fn drive(
 }
 
 async fn standalone(fault: Fault) {
-    #[cfg(target_os = "macos")]
-    let _capture_guard = process::macos_capture_guard().await;
     let home = Home::new();
     let peer = fault::listen().await;
     home.configure(&http::config(&peer));
@@ -268,7 +266,7 @@ async fn f13_f17_invalid_config_fails_before_startup() {
         home.configure(config);
         for args in [process::RUN, &["mcp", "--headless"][..]] {
             let mut cmd = home.logged(args);
-            cmd.arg("--config").arg(home.config.join("deskdive.toml"));
+            cmd.arg("--config").arg(home.config.join("freedive.toml"));
             let out = process::run(cmd).await;
             out.exit(3);
             assert!(
@@ -292,8 +290,6 @@ async fn f13_f17_invalid_config_fails_before_startup() {
 
 #[tokio::test]
 async fn f14_zero_session_budget_blocks_before_upload() {
-    #[cfg(target_os = "macos")]
-    let _capture_guard = process::macos_capture_guard().await;
     let listener = fault::listen().await;
     let home = Home::new();
     home.configure(&format!(
@@ -368,7 +364,7 @@ async fn f15_f17_headless_mcp_error_is_framed_and_stdout_stays_clean() {
             })
             .collect::<Vec<_>>();
         assert_eq!(replies.len(), 3);
-        assert_eq!(replies[0]["result"]["serverInfo"]["name"], "deskdive");
+        assert_eq!(replies[0]["result"]["serverInfo"]["name"], "freedive");
         #[cfg(target_os = "linux")]
         {
             assert_eq!(replies[1]["error"]["code"], -32000);
@@ -448,7 +444,7 @@ async fn f19_connect_preserves_bom_and_unmanaged_host_entries() {
             let registered = actual["mcpServers"]
                 .as_object_mut()
                 .unwrap()
-                .remove("deskdive")
+                .remove("freedive")
                 .unwrap();
             assert_eq!(registered.as_object().unwrap().len(), 2);
             assert_eq!(registered["args"], json!(["mcp"]));
@@ -463,7 +459,7 @@ async fn f19_connect_preserves_bom_and_unmanaged_host_entries() {
 
 #[test]
 fn f20_launcher_validation_with_spaces_cmd_and_node_exe() {
-    use deskdive::{
+    use freedive::{
         config::{UplinkConfig, UplinkKind},
         daemon::uplink::from_config,
     };
@@ -490,7 +486,7 @@ fn f20_launcher_validation_with_spaces_cmd_and_node_exe() {
 #[test]
 #[ignore = "GATED F20: C2-X accepts a direct node.exe command with ordinary arguments"]
 fn gated_node_exe_is_refused_independently_of_its_arguments() {
-    use deskdive::{
+    use freedive::{
         config::{UplinkConfig, UplinkKind},
         daemon::uplink::from_config,
     };
@@ -537,7 +533,7 @@ async fn pty_ui_restores_terminal_and_reports_invalid_config() {
     let ui = process::terminal(home.command(&["ui"]), Some(("\x1b[?1049h", b"q"))).await;
     ui.exit(0);
     assert!(
-        ui.stderr.contains("DeskDive") && ui.stderr.contains("\x1b[?1049l"),
+        ui.stderr.contains("FreeDive") && ui.stderr.contains("\x1b[?1049l"),
         "{}",
         ui.stderr
     );
@@ -554,8 +550,6 @@ async fn pty_ui_restores_terminal_and_reports_invalid_config() {
 #[tokio::test]
 async fn f12_realtime_timeout_and_midstream_drop() {
     for drop_stream in [false, true] {
-        #[cfg(target_os = "macos")]
-        let _capture_guard = process::macos_capture_guard().await;
         let listener = fault::listen().await;
         let home = Home::new();
         home.configure(&fault::realtime::config(

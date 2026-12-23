@@ -14,7 +14,7 @@ pub(crate) fn command(start: &str) -> io::Result<(File, Command)> {
         .create(true)
         .truncate(false)
         .mode(0o600)
-        .open(format!("/tmp/deskdive-xvfb-{uid}.lock"))?;
+        .open(format!("/tmp/freedive-xvfb-{uid}.lock"))?;
     lock.lock()?;
 
     // Arch searches immediately when parsing -a.

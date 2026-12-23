@@ -5,12 +5,12 @@
 //! each candidate is probed, and the session type breaks ties.
 //!
 //! Precedence, strongest first:
-//! 1. `--session` (see [`set_requested`]) or `DESKDIVE_SESSION`
+//! 1. `--session` (see [`set_requested`]) or `FREEDIVE_SESSION`
 //! 2. Auto-detection, which needs no input from the user
 //! 3. A remembered answer, used only when detection is ambiguous
 //! 4. Asking the user ([`ask`]), when a terminal is available
 //!
-//! Detection says what the desktop *is*. [`Control`] says which backend DeskDive
+//! Detection says what the desktop *is*. [`Control`] says which backend FreeDive
 //! can drive on it today. They differ on a Wayland desktop with XWayland: until
 //! native Wayland control exists, it is still driven through XWayland, as it
 //! always has been. Both come out of [`resolve`], so `run`, `mcp`, `bench`,
@@ -229,7 +229,7 @@ pub fn detect_with(probe: &impl Probe) -> Detection {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum How {
-    /// `--session` or `DESKDIVE_SESSION`.
+    /// `--session` or `FREEDIVE_SESSION`.
     Requested(&'static str),
     Detected(String),
     Remembered,
@@ -261,7 +261,7 @@ pub(crate) const NO_WAYLAND_BUILD: &str = "this build has no Wayland support. Re
 
 /// Native Wayland is capture-only, so a Wayland session that also offers
 /// XWayland keeps using X11 unless the user chose Wayland. That is what
-/// DeskDive did before sessions were detected.
+/// FreeDive did before sessions were detected.
 pub fn control_with(
     probe: &impl Probe,
     session: Session,
@@ -311,7 +311,7 @@ pub enum Outcome {
         reason: String,
     },
     /// Not for the machine to guess. A caller that cannot ask (`mcp`, a script)
-    /// may use `fallback`, which is what DeskDive did before sessions were
+    /// may use `fallback`, which is what FreeDive did before sessions were
     /// detected. It is `None` when the user's own input was the problem.
     NeedsChoice {
         reason: String,
@@ -347,16 +347,16 @@ pub fn resolve_with(
     if let Some(session) = requested {
         return ready(probe, session, How::Requested("--session"), wayland_built);
     }
-    if let Some(value) = probe.var("DESKDIVE_SESSION") {
+    if let Some(value) = probe.var("FREEDIVE_SESSION") {
         return match value.parse() {
             Ok(session) => ready(
                 probe,
                 session,
-                How::Requested("DESKDIVE_SESSION"),
+                How::Requested("FREEDIVE_SESSION"),
                 wayland_built,
             ),
             Err(e) => Outcome::NeedsChoice {
-                reason: format!("DESKDIVE_SESSION: {e}"),
+                reason: format!("FREEDIVE_SESSION: {e}"),
                 fallback: None,
             },
         };
@@ -404,7 +404,7 @@ pub fn set_requested(session: Session) {
     }
 }
 
-/// The decision every part of DeskDive shares. It is made once per process, and
+/// The decision every part of FreeDive shares. It is made once per process, and
 /// again only after [`set_requested`] changes the question, so probing the
 /// display servers never repeats and every caller sees the same answer.
 pub fn resolve() -> Outcome {
@@ -420,7 +420,7 @@ pub fn resolve() -> Outcome {
 
 /// Where the remembered answer lives, next to the credentials file.
 pub fn remembered_path() -> Option<PathBuf> {
-    Some(std::env::home_dir()?.join(".config/deskdive/session"))
+    Some(std::env::home_dir()?.join(".config/freedive/session"))
 }
 
 pub fn remembered() -> Option<Session> {
@@ -467,7 +467,7 @@ pub fn ask(
 ) -> io::Result<Option<Answer>> {
     writeln!(
         output,
-        "DeskDive couldn't tell which display server you're using:\n  {reason}\n"
+        "FreeDive couldn't tell which display server you're using:\n  {reason}\n"
     )?;
     writeln!(
         output,
@@ -652,16 +652,16 @@ mod tests {
     #[test]
     fn environment_override_is_validated() {
         let mut fake = ambiguous();
-        fake.vars.insert("DESKDIVE_SESSION", "Wayland");
+        fake.vars.insert("FREEDIVE_SESSION", "Wayland");
         assert!(matches!(
             resolve_with(&fake, None, None, true),
             Outcome::Ready {
                 session: Session::Wayland,
-                how: How::Requested("DESKDIVE_SESSION"),
+                how: How::Requested("FREEDIVE_SESSION"),
                 ..
             }
         ));
-        fake.vars.insert("DESKDIVE_SESSION", "mir");
+        fake.vars.insert("FREEDIVE_SESSION", "mir");
         let Outcome::NeedsChoice { reason, .. } = resolve_with(&fake, None, None, true) else {
             panic!("a typo must not be silently ignored");
         };
@@ -671,7 +671,7 @@ mod tests {
     #[test]
     fn only_disagreeing_signals_offer_a_fallback_never_a_typo() {
         // Signals that disagree: whoever cannot ask may use what the session declares,
-        // which is what DeskDive did before it could tell.
+        // which is what FreeDive did before it could tell.
         assert!(matches!(
             resolve_with(&ambiguous(), None, None, true),
             Outcome::NeedsChoice {
@@ -681,7 +681,7 @@ mod tests {
         ));
         // A typo is the user's mistake. Guessing would hide it.
         let mut typo = ambiguous();
-        typo.vars.insert("DESKDIVE_SESSION", "mir");
+        typo.vars.insert("FREEDIVE_SESSION", "mir");
         assert!(matches!(
             resolve_with(&typo, None, None, true),
             Outcome::NeedsChoice { fallback: None, .. }
@@ -787,7 +787,7 @@ mod tests {
     fn choosing_wayland_selects_native_wayland_even_beside_xwayland() {
         // Requested, from the environment, and remembered are all the user's choice.
         let mut env = hyprland();
-        env.vars.insert("DESKDIVE_SESSION", "wayland");
+        env.vars.insert("FREEDIVE_SESSION", "wayland");
         for outcome in [
             resolve_with(&hyprland(), Some(Session::Wayland), None, true),
             resolve_with(&env, None, None, true),
@@ -853,7 +853,7 @@ mod tests {
         }
         let probe = NoXProbe(Fake::new(
             &[
-                ("DESKDIVE_SESSION", "wayland"),
+                ("FREEDIVE_SESSION", "wayland"),
                 ("WAYLAND_DISPLAY", "wayland-1"),
                 ("DISPLAY", ":1"),
             ],

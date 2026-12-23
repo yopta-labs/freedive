@@ -10,7 +10,7 @@ use crate::{
     },
     support::{Events, Harness, envelope},
 };
-use deskdive::{
+use freedive::{
     config::{AppConfig, ExternalSurfaceSettings, SurfaceSource},
     control::{
         DispatchDisposition, ExecutionMode, HeldGroup, HeldInputState, HeldInputs, HeldKeys,
@@ -169,7 +169,7 @@ impl Desktop {
     }
     fn takeover(&self) {
         self.inputs.push(InputEvent {
-            source: deskdive::desktop::InputSource::Physical,
+            source: freedive::desktop::InputSource::Physical,
             kind: fixtures::key("a"),
             at: tokio::time::Instant::now(),
             server_time_ms: None,
@@ -513,7 +513,7 @@ async fn exercise(
             let (review_id, reply) = results.recv().await.unwrap();
             assert_eq!(review_id, id.0);
             assert!(
-                matches!(reply, Ok(deskdive::control::ResultMsg::Failed(_))),
+                matches!(reply, Ok(freedive::control::ResultMsg::Failed(_))),
                 "{reply:?}"
             );
             assert!(matches!(
@@ -565,7 +565,7 @@ async fn exercise(
                     Saturated => {
                         metrics::sync_log(log);
                         for i in 0..4096 {
-                            tracing::warn!(name:"backpressure",target:"deskdive::logging",position,index=i);
+                            tracing::warn!(name:"backpressure",target:"freedive::logging",position,index=i);
                         }
                         desktop.takeover();
                         timeout(Duration::from_millis(250), wait_paused(rig))
@@ -605,7 +605,7 @@ async fn exercise(
     }
 }
 
-fn receipt(reader: &deskdive::session_events::EventReader, fault: Fault) {
+fn receipt(reader: &freedive::session_events::EventReader, fault: Fault) {
     let records = reader.read_after(0);
     let mut admitted = Vec::new();
     let mut terminal = Vec::new();
@@ -710,7 +710,7 @@ async fn cycle(fault: Fault, position: usize, log: &Path) -> Duration {
     request.generation_id = generation;
     let stale = rig.owner.submit(request, click(1)).await.unwrap();
     assert!(
-        matches!(&stale, deskdive::control::ResultMsg::Nack { reason,current_generation,.. }
+        matches!(&stale, freedive::control::ResultMsg::Nack { reason,current_generation,.. }
             if reason=="Stale session or generation" && *current_generation==current.generation_id),
         "{stale:?}"
     );

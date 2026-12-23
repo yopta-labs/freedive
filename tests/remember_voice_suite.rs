@@ -2,7 +2,7 @@
 #[path = "control_support.rs"]
 pub mod support;
 
-use deskdive::{
+use freedive::{
     config::MemoryStore,
     control::{CommandOrigin, CommandOutcome, ExecutionMode, GrantOwner, SessionState},
     models::{
@@ -16,12 +16,12 @@ use support::{Harness, config};
 #[tokio::test]
 async fn only_committed_local_memory_rotates_an_existing_epoch() {
     // Isolate the process-wide home directory without mutating the test runner.
-    if std::env::var_os("DESKDIVE_MEMORY_TEST_HOME").is_none() {
+    if std::env::var_os("FREEDIVE_MEMORY_TEST_HOME").is_none() {
         let root = tempfile::tempdir().unwrap();
         assert!(
             std::process::Command::new(std::env::current_exe().unwrap())
                 .env("HOME", root.path())
-                .env("DESKDIVE_MEMORY_TEST_HOME", root.path())
+                .env("FREEDIVE_MEMORY_TEST_HOME", root.path())
                 .arg("--exact")
                 .arg("only_committed_local_memory_rotates_an_existing_epoch")
                 .status()
@@ -32,12 +32,12 @@ async fn only_committed_local_memory_rotates_an_existing_epoch() {
     }
     assert_eq!(
         std::env::home_dir().unwrap().as_os_str(),
-        std::env::var_os("DESKDIVE_MEMORY_TEST_HOME").unwrap()
+        std::env::var_os("FREEDIVE_MEMORY_TEST_HOME").unwrap()
     );
     let mut cfg = config();
     cfg.memory.enabled = true;
     let store = MemoryStore::new(
-        std::env::home_dir().unwrap().join(".config/deskdive"),
+        std::env::home_dir().unwrap().join(".config/freedive"),
         &cfg.memory.profile,
     )
     .unwrap();
@@ -127,10 +127,10 @@ async fn only_committed_local_memory_rotates_an_existing_epoch() {
     assert_eq!(store.load().unwrap().text.trim(), "Keep  THIS.\nnext");
     control.stop().await.unwrap();
 
-    use deskdive::models::{ModelBundle, NoopDecider, SpeechEvent};
+    use freedive::models::{ModelBundle, NoopDecider, SpeechEvent};
     let recorder = support::Recorder::listening(false);
     let io = &recorder.io;
-    let control = deskdive::control::start_control(
+    let control = freedive::control::start_control(
         cfg,
         io.clone(),
         recorder.clone(),
@@ -210,7 +210,7 @@ async fn only_committed_local_memory_rotates_an_existing_epoch() {
     assert_eq!(control.status().await.unwrap().grant_owner, None);
     assert_eq!(
         io.applied.lock().unwrap().last().unwrap().1,
-        deskdive::desktop::Primitive::Text("Hello".into())
+        freedive::desktop::Primitive::Text("Hello".into())
     );
     control.stop().await.unwrap();
 }

@@ -2,7 +2,7 @@
 use super::listen;
 use crate::support::Harness;
 use base64::{Engine, engine::general_purpose::STANDARD};
-use deskdive::{
+use freedive::{
     config::{AppConfig, EnvFileStore},
     control::{self, SessionEvent, SessionState},
     desktop::{InputKind, NormPoint, Observation, PointerState, Rect},

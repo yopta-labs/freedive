@@ -90,6 +90,16 @@ pub(super) fn progressed_for(is_move: bool, before: &Observation, after: &Observ
 
 pub(super) fn progressed(before: &Observation, after: &Observation) -> bool {
     use crate::frame::{FrameGate, OsDelta, RoiComparison};
+    // Skip signature generation only when the scene metadata and pixels agree exactly.
+    if before.bounds == after.bounds
+        && before.monitors == after.monitors
+        && before.active_window == after.active_window
+        && before.frame.dimensions() == after.frame.dimensions()
+        && (Arc::ptr_eq(&before.frame, &after.frame)
+            || before.frame.as_raw() == after.frame.as_raw())
+    {
+        return false;
+    }
     // FrameGate owns the 256x160 signatures. Check actual pixels as well:
     // a caret can change a bin, and a small edit can vanish in its average.
     let mut frames = FrameGate::default();
@@ -1017,6 +1027,24 @@ mod tests {
             let result = recheck(&before, &after, &pin, |f| Some((foreground(f), geometry)));
             assert!(matches!(result, Err(ReviewRejection::TargetChanged)));
         }
+    }
+
+    #[test]
+    fn identical_pixels_do_not_hide_focus_or_display_changes() {
+        let (before, _, _, _) = maximized();
+        let mut after = before.clone();
+        after.observation_id += 1;
+        assert!(!progressed(&before, &after));
+        after.frame = Arc::new((*before.frame).clone());
+        assert!(!progressed(&before, &after));
+        after.active_window.as_mut().unwrap().id = "other".into();
+        assert!(progressed(&before, &after));
+        after.active_window = before.active_window.clone();
+        after.monitors[0].scale_factor = 2.0;
+        assert!(progressed(&before, &after));
+        after.monitors = before.monitors.clone();
+        after.frame = Arc::new(image::RgbaImage::new(64, 128));
+        assert!(progressed(&before, &after));
     }
 
     #[test]

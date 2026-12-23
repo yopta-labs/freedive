@@ -1,5 +1,5 @@
-//! Conversation and MCP discovery without an X server. No simulated screen or input.
-use deskdive::desktop::{
+//! Conversation and MCP discovery without desktop access. No simulated screen or input.
+use freedive::desktop::{
     Capabilities, CaptureRequest, DesktopBackend, DesktopError, InputEvent, Observation, Primitive,
     Receipt,
 };
@@ -9,7 +9,7 @@ use tokio_util::sync::CancellationToken;
 pub struct NoDisplay;
 
 fn unavailable() -> DesktopError {
-    DesktopError::Unavailable("Set DISPLAY to an X11 session for desktop actions.".into())
+    DesktopError::Unavailable("Desktop capture and input are unavailable for this session.".into())
 }
 
 impl DesktopBackend for NoDisplay {

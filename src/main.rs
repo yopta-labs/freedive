@@ -4,8 +4,8 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use clap::{CommandFactory, Parser};
-use deskdive::cli::{StartupCode, StartupFailure, StartupStage};
-use deskdive::{
+use freedive::cli::{StartupCode, StartupFailure, StartupStage};
+use freedive::{
     audio, bench,
     cli::{
         Cli, Command, DaemonCommand, DaemonProcess, ExitStatusCode, ManagementError, bare_command,
@@ -35,16 +35,16 @@ use deskdive::{
 };
 
 mod doctor;
-#[cfg(target_os = "linux")]
 mod headless;
 mod interactive;
+mod latency;
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
 fn default_toml_path() -> Result<PathBuf, Error> {
     Ok(default_config_dir()
         .ok_or("Home directory unavailable")?
-        .join("deskdive.toml"))
+        .join("freedive.toml"))
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -53,11 +53,13 @@ fn needs_appkit(cli: &Cli) -> bool {
         Some(Command::Mcp {
             print_config,
             headless,
-        }) => !print_config && !headless,
+            resident,
+            ..
+        }) => !print_config && !headless && !resident,
         Some(Command::Run { headless, .. }) => !headless,
         Some(Command::Doctor { .. })
         | Some(Command::SelfCheck)
-        | Some(Command::Daemon(deskdive::cli::DaemonCommand::Run)) => true,
+        | Some(Command::Daemon(freedive::cli::DaemonCommand::Run)) => true,
         Some(Command::Bench { gui, .. }) => *gui,
         _ => false,
     }
@@ -103,10 +105,10 @@ fn cli_app_config(cli: &Cli) -> Result<AppConfig, Error> {
     {
         AppConfig::from_file(&default_file)?
     } else {
-        deskdive::config::legacy::normalize_v03(&cli_routes(cli)?)?
+        freedive::config::legacy::normalize_v03(&cli_routes(cli)?)?
     };
     if text_only || matches!(cli.command, Some(Command::Bench { .. })) {
-        config.routing.speech = deskdive::config::RoleRoute::Named("disabled".into());
+        config.routing.speech = freedive::config::RoleRoute::Named("disabled".into());
     }
     Ok(config)
 }
@@ -183,7 +185,7 @@ fn configure_host_roles(
         match store.resolve(&provider) {
             Ok(_) => continue,
             Err(ModelError::MissingEnv { .. }) => {
-                tracing::warn!(target: "deskdive::cli",
+                tracing::warn!(target: "freedive::cli",
                     role,
                     fallback,
                     "Missing credential, using built-in route for this session"
@@ -213,12 +215,12 @@ fn bind_runtime(
 ) -> Result<(ModelBundle, ControlRuntime, DecisionPlan), ModelError> {
     let plan = RoutePlan::resolve(app, &Catalog::builtin())?;
     let meter = SessionMeter::new(app.control.max_session_micro_usd);
-    meter.set_usage_sink(deskdive::telemetry::usage::auxiliary_usage_sink(
+    meter.set_usage_sink(freedive::telemetry::usage::auxiliary_usage_sink(
         ledger.clone(),
     ));
     let mut models = plan.bind(app, store, Some(meter.clone()))?;
     models.speech =
-        deskdive::models::speech::with_eot(models.speech, app.control.speech_eot.as_ref())?;
+        freedive::models::speech::with_eot(models.speech, app.control.speech_eot.as_ref())?;
     let (provider, model, tariff) = match &plan.brain {
         BrainPlan::Remote(route) => (
             route.engine.as_str(),
@@ -228,7 +230,7 @@ fn bind_runtime(
         BrainPlan::Disabled => ("disabled", "unknown", None),
     };
     let runtime = ControlRuntime {
-        voice_output: deskdive::models::voice_output::build(
+        voice_output: freedive::models::voice_output::build(
             &app.voice_output,
             None,
             meter.clone(),
@@ -241,6 +243,19 @@ fn bind_runtime(
         ..Default::default()
     };
     Ok((models, runtime, plan.decide))
+}
+
+fn without_desktop(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Run {
+            no_desktop: true,
+            ..
+        } | Command::Mcp {
+            no_desktop: true,
+            ..
+        }
+    )
 }
 
 struct DesktopRuntime {
@@ -259,10 +274,14 @@ async fn launch(
     attached: bool,
     auto_hud: bool,
 ) -> Result<DesktopRuntime, Error> {
-    let external = app.surface.source == deskdive::config::SurfaceSource::External;
+    let external = app.surface.source == freedive::config::SurfaceSource::External;
     let resident = matches!(command, Command::Daemon(DaemonCommand::Run));
     let local = !attached && !matches!(command, Command::Bench { gui: false, .. });
-    let claim = if local { desktop_claim(&app)? } else { None };
+    let claim = if local && !without_desktop(command) {
+        desktop_claim(&app)?
+    } else {
+        None
+    };
     let root = default_config_dir().ok_or("Home directory unavailable")?;
     let store = EnvFileStore::new(root.join("env"));
     let mcp = matches!(command, Command::Mcp { .. });
@@ -271,9 +290,11 @@ async fn launch(
     }
     #[cfg(target_os = "linux")]
     if let Some(gap_ms) = app.control.x11_repeat_key_gap_ms {
-        deskdive::desktop::X11Desktop::set_repeat_key_gap_ms(gap_ms);
+        freedive::desktop::X11Desktop::set_repeat_key_gap_ms(gap_ms);
     }
-    let desktop: Arc<dyn DesktopBackend> = if external {
+    let desktop: Arc<dyn DesktopBackend> = if without_desktop(command) {
+        Arc::new(headless::NoDisplay)
+    } else if external {
         let mut settings = app.surface.external.clone().ok_or("adapter_unavailable")?;
         settings.allow_control &= local && claim.is_some();
         let dir = run_dir()?;
@@ -284,7 +305,7 @@ async fn launch(
             .create(true)
             .truncate(false)
             .open(dir.join("surface.lock"))?;
-        deskdive::surface::external::AdapterDesktop::launch(
+        freedive::surface::external::AdapterDesktop::launch(
             &settings,
             app.control.max_hold_ms,
             target,
@@ -303,7 +324,7 @@ async fn launch(
     };
     desktop.configure_exclusions(&app.privacy.excluded_apps)?;
     if !local {
-        let models = deskdive::models::routing::build_models_for_app(&app, &store)?;
+        let models = freedive::models::routing::build_models_for_app(&app, &store)?;
         return Ok(DesktopRuntime {
             desktop,
             models,
@@ -313,7 +334,7 @@ async fn launch(
     let ledger = Arc::new(JsonlLedger::new(root.join("telemetry"))?);
     let (mut models, runtime, decision) = bind_runtime(&app, &store, ledger.clone())?;
     if matches!(command, Command::Run { dev: true, .. }) {
-        models.brain = deskdive::models::brain::with_standalone_trace(models.brain);
+        models.brain = freedive::models::brain::with_standalone_trace(models.brain);
     }
     let headless = match command {
         Command::Mcp { headless, .. } => *headless || !desktop.capabilities().capture,
@@ -346,7 +367,7 @@ async fn launch(
             match audio::platform_audio_with_tap(Some(audio_tap.clone())) {
                 Ok(audio) => Some(audio),
                 Err(_) if resident => {
-                    tracing::warn!(target: "deskdive::cli", "daemon_audio_unavailable");
+                    tracing::warn!(target: "freedive::cli", "daemon_audio_unavailable");
                     None
                 }
                 Err(e) => return Err(e.into()),
@@ -400,7 +421,7 @@ async fn launch(
         &app,
         ledger,
         Some(&hud),
-        (!headless).then(deskdive::tray::platform_tray),
+        (!headless).then(freedive::tray::platform_tray),
         claim,
         resident.then(|| desktop.clone()),
     )?;
@@ -461,7 +482,7 @@ fn log_override_args(cli: &Cli) -> Vec<std::ffi::OsString> {
     args
 }
 
-const BOOTSTRAP: &str = "DESKDIVE_DAEMON_BOOTSTRAP";
+const BOOTSTRAP: &str = "FREEDIVE_DAEMON_BOOTSTRAP";
 
 /// Only this private, non-inheritable duplicate can reach the parent. Ordinary
 /// diagnostics (including those from libraries) never go to the bootstrap pipe.
@@ -583,7 +604,7 @@ struct LocalDaemonProcess {
     hud_args: Vec<String>,
     log_args: Vec<std::ffi::OsString>,
     #[cfg(target_os = "linux")]
-    session: Option<deskdive::session::Session>,
+    session: Option<freedive::session::Session>,
     hud: overlay::HudOptions,
     app: AppConfig,
     config_path: PathBuf,
@@ -627,7 +648,7 @@ impl LocalDaemonProcess {
             }
         };
         drop(bootstrap.0.take());
-        tracing::info!(target: "deskdive::daemon", "daemon_ready");
+        tracing::info!(target: "freedive::daemon", "daemon_ready");
         let shutdown = async {
             #[cfg(unix)]
             {
@@ -742,7 +763,7 @@ impl DaemonProcess for LocalDaemonProcess {
                     rt.block_on(client.request(IpcRequest::Status))
                     && status.instance.as_ref().is_some_and(|meta| {
                         meta.pid == pid
-                            && meta.protocol_version == deskdive::host::IPC_PROTOCOL_VERSION
+                            && meta.protocol_version == freedive::host::IPC_PROTOCOL_VERSION
                     })
                 {
                     return Ok(());
@@ -788,7 +809,7 @@ fn fs_ensure_private_dir(dir: &std::path::Path) -> io::Result<()> {
     }
 }
 
-/// Whether a question may be put to the user. `deskdive mcp` never asks, even
+/// Whether a question may be put to the user. `freedive mcp` never asks, even
 /// on a terminal: stdin carries the protocol, so a prompt would corrupt it.
 #[cfg(target_os = "linux")]
 fn may_ask(command: &Command, stdin_is_terminal: bool, stderr_is_terminal: bool) -> bool {
@@ -806,26 +827,26 @@ enum Plan {
     /// Ask the user which display server this is.
     Ask(String),
     /// Nobody can be asked, so use what the session itself declares.
-    Assume(deskdive::session::Session, String),
+    Assume(freedive::session::Session, String),
     Fail(String),
 }
 
 #[cfg(target_os = "linux")]
 const HOW_TO_CHOOSE: &str =
-    "Choose with --session wayland or --session x11, or set DESKDIVE_SESSION.";
+    "Choose with --session wayland or --session x11, or set FREEDIVE_SESSION.";
 
 /// `optional_display`: the command is useful without a desktop (`mcp`,
 /// `run --headless`). `explicit`: the user named the session with `--session`
-/// or `DESKDIVE_SESSION`, so a problem with it is theirs to hear about rather
+/// or `FREEDIVE_SESSION`, so a problem with it is theirs to hear about rather
 /// than something to work around. `may_ask`: a question can safely be put.
 #[cfg(target_os = "linux")]
 fn plan(
-    outcome: &deskdive::session::Outcome,
+    outcome: &freedive::session::Outcome,
     optional_display: bool,
     explicit: bool,
     may_ask: bool,
 ) -> Plan {
-    use deskdive::session::Outcome;
+    use freedive::session::Outcome;
     match outcome {
         Outcome::Ready { .. } => Plan::Connect,
         Outcome::Headless if optional_display => {
@@ -833,7 +854,7 @@ fn plan(
         }
         Outcome::Headless => Plan::Fail(
             "No display found. Run inside a graphical session, or use \
-             `deskdive run --headless --text-only` for conversation only."
+             `freedive run --headless --text-only` for conversation only."
                 .into(),
         ),
         // Variables point at a display server that is not there. As without any
@@ -849,13 +870,13 @@ fn plan(
         }
         Outcome::Unsupported { reason, .. } => Plan::Fail(reason.clone()),
         // The user's own input was wrong, for example a mistyped
-        // DESKDIVE_SESSION. Asking would paper over it.
+        // FREEDIVE_SESSION. Asking would paper over it.
         Outcome::NeedsChoice {
             reason,
             fallback: None,
         } => Plan::Fail(format!("{reason}. {HOW_TO_CHOOSE}")),
         Outcome::NeedsChoice { reason, .. } if may_ask => Plan::Ask(reason.clone()),
-        // Where the signals merely disagree, do what DeskDive did before it
+        // Where the signals merely disagree, do what FreeDive did before it
         // could tell, rather than refuse to start.
         Outcome::NeedsChoice {
             reason,
@@ -867,8 +888,8 @@ fn plan(
 /// Whether native Wayland is what the decision needs, so that failing to start
 /// it is the new code's doing and not the user's X11 setup.
 #[cfg(target_os = "linux")]
-fn needs_wayland(outcome: &deskdive::session::Outcome) -> bool {
-    use deskdive::session::{Outcome, Session};
+fn needs_wayland(outcome: &freedive::session::Outcome) -> bool {
+    use freedive::session::{Outcome, Session};
     match outcome {
         Outcome::Ready { control, .. } => control.backend == Session::Wayland,
         Outcome::Unsupported { session, .. } => *session == Session::Wayland,
@@ -885,9 +906,9 @@ fn needs_wayland(outcome: &deskdive::session::Outcome) -> bool {
 #[cfg(target_os = "linux")]
 fn linux_desktop(
     command: &Command,
-    settings: &deskdive::config::ControlSettings,
+    settings: &freedive::config::ControlSettings,
 ) -> Result<Arc<dyn DesktopBackend>, Error> {
-    use deskdive::session::{self, Outcome};
+    use freedive::session::{self, Outcome};
     use std::io::IsTerminal;
 
     // These can run without a display, for conversation and tool discovery.
@@ -924,7 +945,7 @@ fn linux_desktop(
                 let path = session::remember(answer.session)?;
                 eprintln!(
                     "Saved to {}. To be asked again, run with --forget-session, \
-                     for example `deskdive run --forget-session`.",
+                     for example `freedive run --forget-session`.",
                     path.display()
                 );
             }
@@ -951,7 +972,7 @@ fn linux_desktop(
         Plan::Ask(_) | Plan::Assume(..) => unreachable!("a settled session needs no question"),
     }
     if let Outcome::Ready { session, .. } = &outcome {
-        tracing::info!(target: "deskdive::cli", backend = %session, "display_selected");
+        tracing::info!(target: "freedive::cli", backend = %session, "display_selected");
     }
     match desktop::platform_desktop_with_settings(settings) {
         // The same courtesy once the backend was actually tried: no capture helper, a
@@ -972,7 +993,7 @@ struct ExitCodeError {
 
 impl std::fmt::Display for ExitCodeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&deskdive::cli::machine_error(self.code))
+        f.write_str(&freedive::cli::machine_error(self.code))
     }
 }
 
@@ -1035,26 +1056,26 @@ fn record_error(cli: &Cli, code: &str, message: &str) -> Result<(), Error> {
 async fn execute(mut cli: Cli, bootstrap: &mut Bootstrap) -> Result<(), Error> {
     #[cfg(target_os = "linux")]
     let requested_session = cli.session.map(|s| match s {
-        deskdive::session::Session::X11 => "x11".to_owned(),
-        deskdive::session::Session::Wayland => "wayland".to_owned(),
+        freedive::session::Session::X11 => "x11".to_owned(),
+        freedive::session::Session::Wayland => "wayland".to_owned(),
     });
     #[cfg(not(target_os = "linux"))]
     let requested_session: Option<String> = None;
     #[cfg(target_os = "linux")]
     {
         if cli.forget_session {
-            match deskdive::session::forget()? {
+            match freedive::session::forget()? {
                 true => eprintln!("Forgot the saved display server choice."),
                 false => eprintln!("No saved display server choice to forget."),
             }
         }
         if let Some(session) = cli.session {
-            deskdive::session::set_requested(session);
+            freedive::session::set_requested(session);
         }
     }
     #[cfg(all(target_os = "linux", feature = "wayland"))]
     if let Some(Command::Register { overwrite }) = &cli.command {
-        let path = deskdive::desktop::kwin::register_current(*overwrite)?;
+        let path = freedive::desktop::kwin::register_current(*overwrite)?;
         print_result_localized(
             &serde_json::json!({"registered":path}),
             cli.json,
@@ -1256,7 +1277,7 @@ async fn execute(mut cli: Cli, bootstrap: &mut Bootstrap) -> Result<(), Error> {
     let app = cli_app_config(&cli)?;
     let command = cli.command.take().ok_or("Missing command")?;
     let observe_only = matches!(command, Command::Bench { gui: false, .. });
-    let attached = if observe_only {
+    let attached = if observe_only || without_desktop(&command) {
         None
     } else {
         match IpcHost::attach(Arc::new(LocalIpcClient::connect_default())).await {
@@ -1299,7 +1320,7 @@ async fn execute(mut cli: Cli, bootstrap: &mut Bootstrap) -> Result<(), Error> {
         let work = async {
             match command {
                 Command::Mcp { .. } => {
-                    tracing::info!(target: "deskdive::cli", "MCP ready over resident daemon IPC");
+                    tracing::info!(target: "freedive::cli", "MCP ready over resident daemon IPC");
                     Ok(mcp::serve_stdio_over_ipc(host).await?)
                 }
                 Command::Run { prompt, .. } => interactive::attached(host, prompt).await,
@@ -1363,7 +1384,7 @@ async fn execute(mut cli: Cli, bootstrap: &mut Bootstrap) -> Result<(), Error> {
                 }
             }
             Command::Mcp { .. } => {
-                tracing::info!(target: "deskdive::cli", "MCP ready on standard I/O");
+                tracing::info!(target: "freedive::cli", "MCP ready on standard I/O");
                 mcp::serve_stdio(host.unwrap()).await?;
             }
             _ => unreachable!(),
@@ -1422,7 +1443,7 @@ fn start(cli: Cli, mut bootstrap: Bootstrap) -> Result<(), Error> {
     }
     // Tokio stdin may still have a blocking read in progress after SIGINT.
     runtime.shutdown_background();
-    deskdive::subprocess::shutdown();
+    freedive::subprocess::shutdown();
     result
 }
 
@@ -1435,10 +1456,31 @@ fn dispatch(mut cli: Cli) -> Result<(), Error> {
             })
         })?);
     }
+    if let Some(Command::Latency { samples, pacing }) = cli.command {
+        let report = tokio::runtime::Runtime::new()?.block_on(latency::run(samples, pacing))?;
+        let mut stdout = io::stdout().lock();
+        if cli.json {
+            serde_json::to_writer(&mut stdout, &report)?;
+            writeln!(stdout)?;
+        } else {
+            write!(stdout, "{report}")?;
+        }
+        return Ok(());
+    }
+    if matches!(cli.command, Some(Command::Mcp { resident: true, .. })) {
+        let host = IpcHost::new(Arc::new(LocalIpcClient::connect_default()));
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let result = runtime.block_on(mcp::serve_stdio_over_ipc(&host));
+        runtime.shutdown_background();
+        return result.map_err(Into::into);
+    }
     // Printing a config must not start AppKit, initialize a desktop, or read credentials.
     if let Some(Command::Mcp {
         print_config: true,
         headless,
+        ..
     }) = cli.command
     {
         #[cfg(target_os = "linux")]
@@ -1446,7 +1488,7 @@ fn dispatch(mut cli: Cli) -> Result<(), Error> {
             // Printing changes nothing, so forgetting would silently not happen.
             return Err(
                 "--forget-session cannot be combined with `mcp --print-config`, \
-                 which only prints. Run `deskdive run --forget-session` on its own first."
+                 which only prints. Run `freedive run --forget-session` on its own first."
                     .into(),
             );
         }
@@ -1464,7 +1506,7 @@ fn dispatch(mut cli: Cli) -> Result<(), Error> {
         #[cfg(target_os = "linux")]
         if let Some(session) = cli
             .session
-            .or_else(|| std::env::var("DESKDIVE_SESSION").ok()?.parse().ok())
+            .or_else(|| std::env::var("FREEDIVE_SESSION").ok()?.parse().ok())
         {
             command.extend([PathBuf::from("--session"), PathBuf::from(session.id())]);
         }
@@ -1472,7 +1514,7 @@ fn dispatch(mut cli: Cli) -> Result<(), Error> {
             command.extend([PathBuf::from("--config"), std::path::absolute(file)?]);
         }
         command.extend(hud_override_args(&cli).into_iter().map(PathBuf::from));
-        let config = serde_json::json!({"mcp":{"servers":{"deskdive":{
+        let config = serde_json::json!({"mcp":{"servers":{"freedive":{
             "type":"local", "command":serde_json::to_value(command)?
         }}}});
         let mut stdout = io::stdout().lock();
@@ -1505,10 +1547,10 @@ fn dispatch(mut cli: Cli) -> Result<(), Error> {
     if let Some(warning) = guard.warning() {
         eprintln!("{warning}");
     }
-    tracing::debug!(target: "deskdive::cli", "logging_started");
+    tracing::debug!(target: "freedive::cli", "logging_started");
     #[cfg(target_os = "macos")]
     let result = if needs_appkit(&cli) {
-        deskdive::overlay::run_with_appkit(move || start(cli, bootstrap))?
+        freedive::overlay::run_with_appkit(move || start(cli, bootstrap))?
     } else {
         start(cli, bootstrap)
     };
@@ -1618,7 +1660,7 @@ fn main() -> ExitCode {
                         serde_json::json!({"ok":false,"error":code.name(),"detail":e.to_string()})
                     );
                 }
-                eprintln!("DeskDive: {e}");
+                eprintln!("FreeDive: {e}");
             }
             code.into()
         }
@@ -1628,28 +1670,32 @@ fn main() -> ExitCode {
 #[test]
 fn appkit_only_starts_for_commands_that_use_the_hud() {
     let check = |args: &[&str]| needs_appkit(&Cli::try_parse_from(args).unwrap());
-    assert!(check(&["deskdive", "mcp"]));
-    assert!(!check(&["deskdive", "mcp", "--headless"]));
-    assert!(!check(&["deskdive", "mcp", "--print-config"]));
-    assert!(!check(&["deskdive", "run", "--headless"]));
-    assert!(check(&["deskdive", "doctor"]));
-    assert!(check(&["deskdive", "self-check"]));
-    assert!(check(&["deskdive", "daemon", "run"]));
+    assert!(check(&["freedive", "mcp"]));
+    assert!(!check(&["freedive", "mcp", "--resident"]));
+    assert!(!check(&["freedive", "mcp", "--headless"]));
+    assert!(!check(&["freedive", "mcp", "--print-config"]));
+    assert!(!check(&["freedive", "run", "--headless"]));
+    assert!(check(&["freedive", "doctor"]));
+    assert!(check(&["freedive", "self-check"]));
+    assert!(check(&["freedive", "daemon", "run"]));
 }
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
-    use deskdive::session::{Control, How, Outcome, Session};
+    use freedive::session::{Control, How, Outcome, Session};
 
     use super::*;
 
     #[test]
     fn mcp_never_asks_even_on_a_terminal_but_interactive_commands_do() {
         let mcp = Command::Mcp {
+            no_desktop: false,
+            resident: false,
             print_config: false,
             headless: false,
         };
         let run = Command::Run {
+            no_desktop: false,
             prompt: None,
             text_only: false,
             dev: false,
@@ -1706,7 +1752,7 @@ mod tests {
 
     fn typo() -> Outcome {
         Outcome::NeedsChoice {
-            reason: "DESKDIVE_SESSION: 'mir' is not 'wayland' or 'x11'".into(),
+            reason: "FREEDIVE_SESSION: 'mir' is not 'wayland' or 'x11'".into(),
             fallback: None,
         }
     }
@@ -1816,13 +1862,13 @@ mod tests {
         .unwrap();
         configure_host_roles(&mut app, &store, false).unwrap();
         assert_eq!(app.routing.brain.provider(), "peer");
-        deskdive::models::routing::build_models_for_app(&app, &store).unwrap();
+        freedive::models::routing::build_models_for_app(&app, &store).unwrap();
     }
 
     #[test]
     fn runtime_prices_the_catalog_default_and_shares_the_session_limit() {
-        use deskdive::config::SecretValue;
-        use deskdive::models::brain::Usage;
+        use freedive::config::SecretValue;
+        use freedive::models::brain::Usage;
         let dir = tempfile::tempdir().unwrap();
         let store = EnvFileStore::new(dir.path().join("env"));
         store.store("fixture", &SecretValue::new("test")).unwrap();

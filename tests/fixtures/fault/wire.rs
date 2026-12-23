@@ -2,7 +2,7 @@
 use super::{http::Request, listen};
 use crate::support::{self, Harness};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use deskdive::{
+use freedive::{
     config::{AppConfig, EnvFileStore},
     control::{self, CommandOrigin, CommandOutcome},
     desktop::Primitive,

@@ -339,6 +339,20 @@ impl Session {
         }
     }
 
+    pub(super) fn begin_visual(&mut self, wait: VisualWait) {
+        self.latest = self
+            .latest
+            .take()
+            .filter(|(frame, _)| wait.target.accepts(frame));
+        self.visual = Some(wait);
+        if self.latest.is_some() {
+            self.pacer
+                .request(CapturePriority::VerificationOrContinuation);
+        } else {
+            self.pacer.cancel();
+        }
+    }
+
     pub(super) fn queue_frame(&mut self, observation: Observation, revision: u64) {
         if !self.capabilities.vision || observation.observation_id == 0 || !self.eligible() {
             return;
@@ -778,7 +792,7 @@ impl Session {
                             .min(Instant::now() + Duration::from_secs(1));
                         let gemini = self.capabilities.continuation
                             == Some(ContinuationTrigger::ToolResponse);
-                        self.visual = Some(VisualWait {
+                        self.begin_visual(VisualWait {
                             command_id: command_id.clone(),
                             target,
                             deadline,
@@ -787,15 +801,6 @@ impl Session {
                             offered: None,
                             answer: gemini.then(|| output.take()),
                         });
-                        self.latest = self.latest.take().filter(|(frame, _)| {
-                            self.visual
-                                .as_ref()
-                                .is_some_and(|wait| wait.target.accepts(frame))
-                        });
-                        if self.latest.is_some() {
-                            self.pacer
-                                .request(CapturePriority::VerificationOrContinuation);
-                        }
                         if gemini {
                             self.awaiting_turn = true;
                             return Ok(());
@@ -863,7 +868,7 @@ impl Session {
             // Realtime already received the execution result. Keep the delivery
             // failure local rather than issuing a duplicate function output.
             tracing::warn!(
-                target: "deskdive::models::exchange::interactive",
+                target: "freedive::models::exchange::interactive",
                 frame_delivery = %json!(code),
                 "Post-action screen unavailable"
             );
@@ -872,6 +877,10 @@ impl Session {
             self.latest = None;
             self.encoding.clear();
             self.pacer.cancel();
+        } else if self.latest.is_some() {
+            // A queued successor no longer blocks continuation after the first valid delivery.
+            self.pacer.cancel();
+            self.pacer.request(CapturePriority::Inference);
         }
         if let Some(mut output) = wait.answer {
             if let Some(code) = failure {

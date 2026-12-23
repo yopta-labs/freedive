@@ -20,7 +20,7 @@ use wayland_protocols::xdg::xdg_output::zv1::client::{zxdg_output_manager_v1, zx
 use super::xdg::parse_desktop_entry_section;
 use super::{DesktopError, Rect};
 
-pub const KWIN_DESKTOP_FILE: &str = "deskdive.desktop";
+pub const KWIN_DESKTOP_FILE: &str = "freedive.desktop";
 pub const DBUS_RESTRICTED_FIELD: &str = "X-KDE-DBUS-Restricted-Interfaces";
 pub const WAYLAND_INTERFACES_FIELD: &str = "X-KDE-Wayland-Interfaces";
 pub const SCREENSHOT2_INTERFACE: &str = "org.kde.KWin.ScreenShot2";
@@ -53,10 +53,10 @@ fn preservation(path: &Path, error: impl std::fmt::Display) -> DesktopError {
 fn desktop_exec_quote(path: &Path) -> Result<String, DesktopError> {
     let text = path
         .to_str()
-        .ok_or_else(|| unavailable("DeskDive executable path is not valid UTF-8"))?;
+        .ok_or_else(|| unavailable("FreeDive executable path is not valid UTF-8"))?;
     if text.chars().any(|ch| ch.is_control()) {
         return Err(unavailable(
-            "DeskDive executable path contains a control character",
+            "FreeDive executable path contains a control character",
         ));
     }
     let mut exec = String::from("\"");
@@ -77,7 +77,7 @@ fn desktop_exec_quote(path: &Path) -> Result<String, DesktopError> {
 fn current_exe() -> Result<PathBuf, DesktopError> {
     std::env::current_exe()
         .and_then(std::fs::canonicalize)
-        .map_err(|e| unavailable(format!("cannot locate the DeskDive executable: {e}")))
+        .map_err(|e| unavailable(format!("cannot locate the FreeDive executable: {e}")))
 }
 
 fn desktop_entry_paths_from(data_home: &Path, data_dirs: Option<&str>) -> Vec<PathBuf> {
@@ -266,7 +266,7 @@ fn merge_desktop_entry_in(
         existing_values
             .as_ref()
             .and_then(|v| v.get("Name").cloned())
-            .unwrap_or_else(|| "DeskDive".into()),
+            .unwrap_or_else(|| "FreeDive".into()),
     );
     if is_new {
         managed.insert("NoDisplay".into(), "true".into());
@@ -520,16 +520,16 @@ fn inspect_paths(
         return RegistrationCheck {
             ok: false,
             detail: "no desktop entry search path".into(),
-            fix: Some("deskdive register".into()),
+            fix: Some("freedive register".into()),
         };
     };
     let failure = |path: &Path, reasons: Vec<String>| RegistrationCheck {
         ok: false,
         detail: format!("{}: {}", path.display(), reasons.join("; ")),
         fix: Some(if path == user_path {
-            "deskdive register --overwrite".into()
+            "freedive register --overwrite".into()
         } else {
-            "deskdive register".into()
+            "freedive register".into()
         }),
     };
     for path in paths {
@@ -568,7 +568,7 @@ fn inspect_paths(
     RegistrationCheck {
         ok: false,
         detail: format!("{} does not exist", user_path.display()),
-        fix: Some("deskdive register".into()),
+        fix: Some("freedive register".into()),
     }
 }
 
@@ -580,7 +580,7 @@ pub fn inspect_current() -> RegistrationCheck {
             return RegistrationCheck {
                 ok: false,
                 detail: error.to_string(),
-                fix: Some("deskdive register".into()),
+                fix: Some("freedive register".into()),
             };
         }
     };
@@ -590,7 +590,7 @@ pub fn inspect_current() -> RegistrationCheck {
             return RegistrationCheck {
                 ok: false,
                 detail: error.to_string(),
-                fix: Some("deskdive register".into()),
+                fix: Some("freedive register".into()),
             };
         }
     };
@@ -885,7 +885,7 @@ impl OutputWatcher {
         // Opening the display socket can itself block on a stalled compositor.
         let (sender, receiver) = std::sync::mpsc::sync_channel(1);
         std::thread::Builder::new()
-            .name("deskdive-wayland-outputs".into())
+            .name("freedive-wayland-outputs".into())
             .spawn(move || {
                 let deadline = Instant::now() + Self::TIMEOUT;
                 let result = Connection::connect_to_env()
@@ -1026,18 +1026,18 @@ mod tests {
 
     #[test]
     fn merge_preserves_existing_keys_comments_and_other_interfaces() {
-        let existing = "# keep me\n[Desktop Entry]\nType=Application\nName=Custom DeskDive\nIcon=deskdive-custom\nExec=\"/opt/deskdive/deskdive\" --profile work\nX-KDE-Wayland-Interfaces=org_kde_kwin_fake_input\nX-KDE-DBUS-Restricted-Interfaces=org.kde.kwin.Screenshot\n\n[Desktop Action New]\nName=New\n";
+        let existing = "# keep me\n[Desktop Entry]\nType=Application\nName=Custom FreeDive\nIcon=freedive-custom\nExec=\"/opt/freedive/freedive\" --profile work\nX-KDE-Wayland-Interfaces=org_kde_kwin_fake_input\nX-KDE-DBUS-Restricted-Interfaces=org.kde.kwin.Screenshot\n\n[Desktop Action New]\nName=New\n";
         let merged = merge_desktop_entry(
             Some(existing),
-            Path::new("/opt/deskdive/deskdive"),
+            Path::new("/opt/freedive/freedive"),
             &requirements(),
         )
         .unwrap();
         assert!(merged.contains("# keep me\n"), "{merged}");
-        assert!(merged.contains("Name=Custom DeskDive\n"), "{merged}");
-        assert!(merged.contains("Icon=deskdive-custom\n"), "{merged}");
+        assert!(merged.contains("Name=Custom FreeDive\n"), "{merged}");
+        assert!(merged.contains("Icon=freedive-custom\n"), "{merged}");
         assert!(
-            merged.contains("Exec=\"/opt/deskdive/deskdive\" --profile work\n"),
+            merged.contains("Exec=\"/opt/freedive/freedive\" --profile work\n"),
             "{merged}"
         );
         assert!(
@@ -1058,18 +1058,18 @@ mod tests {
 
     #[test]
     fn merge_updates_exec_when_it_points_elsewhere() {
-        let existing = "[Desktop Entry]\nType=Application\nName=DeskDive\nExec=/usr/bin/old-deskdive --flag\nX-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2\n";
+        let existing = "[Desktop Entry]\nType=Application\nName=FreeDive\nExec=/usr/bin/old-freedive --flag\nX-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2\n";
         let merged = merge_desktop_entry(
             Some(existing),
-            Path::new("/home/me/bin/deskdive"),
+            Path::new("/home/me/bin/freedive"),
             &requirements(),
         )
         .unwrap();
         assert!(
-            merged.contains("Exec=\"/home/me/bin/deskdive\"\n"),
+            merged.contains("Exec=\"/home/me/bin/freedive\"\n"),
             "{merged}"
         );
-        assert!(!merged.contains("old-deskdive"), "{merged}");
+        assert!(!merged.contains("old-freedive"), "{merged}");
         assert_eq!(
             merged.matches("X-KDE-DBUS-Restricted-Interfaces=").count(),
             1
@@ -1079,10 +1079,10 @@ mod tests {
     #[test]
     fn new_entries_have_the_required_fields_without_duplicates() {
         let merged =
-            merge_desktop_entry(None, Path::new("/usr/bin/deskdive"), &requirements()).unwrap();
+            merge_desktop_entry(None, Path::new("/usr/bin/freedive"), &requirements()).unwrap();
         assert!(merged.starts_with("[Desktop Entry]\n"), "{merged}");
         assert!(merged.contains("Type=Application\n"), "{merged}");
-        assert!(merged.contains("Name=DeskDive\n"), "{merged}");
+        assert!(merged.contains("Name=FreeDive\n"), "{merged}");
         assert!(merged.contains("NoDisplay=true\n"), "{merged}");
         assert!(
             merged.contains("X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2\n"),
@@ -1092,10 +1092,10 @@ mod tests {
 
     #[test]
     fn merging_a_second_interface_does_not_drop_the_first() {
-        let existing = "[Desktop Entry]\nType=Application\nName=DeskDive\nNoDisplay=true\nExec=\"/usr/bin/deskdive\"\nX-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2\nX-KDE-Wayland-Interfaces=org_kde_kwin_fake_input\n";
+        let existing = "[Desktop Entry]\nType=Application\nName=FreeDive\nNoDisplay=true\nExec=\"/usr/bin/freedive\"\nX-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2\nX-KDE-Wayland-Interfaces=org_kde_kwin_fake_input\n";
         let merged = merge_desktop_entry(
             Some(existing),
-            Path::new("/usr/bin/deskdive"),
+            Path::new("/usr/bin/freedive"),
             &[
                 (DBUS_RESTRICTED_FIELD, SCREENSHOT2_INTERFACE),
                 (WAYLAND_INTERFACES_FIELD, FAKE_INPUT_INTERFACE),
@@ -1127,16 +1127,16 @@ mod tests {
         }
         assert!(!exec_matches(
             "\"/usr/bin/other\" --profile work",
-            Path::new("/tmp/deskdive")
+            Path::new("/tmp/freedive")
         ));
     }
 
     #[test]
     fn inspect_paths_searches_user_then_system_entries() {
         let dir = tempfile::tempdir().unwrap();
-        let user = dir.path().join("user/deskdive.desktop");
-        let system = dir.path().join("system/deskdive.desktop");
-        let exe = Path::new("/tmp/a$b/deskdive");
+        let user = dir.path().join("user/freedive.desktop");
+        let system = dir.path().join("system/freedive.desktop");
+        let exe = Path::new("/tmp/a$b/freedive");
         let valid = merge_desktop_entry(None, exe, &requirements()).unwrap();
         std::fs::create_dir_all(system.parent().unwrap()).unwrap();
         std::fs::write(&system, &valid).unwrap();
@@ -1155,10 +1155,10 @@ mod tests {
         std::fs::write(&user, wrong_exec).unwrap();
         let check = inspect_paths(std::slice::from_ref(&user), exe, &requirements());
         assert!(!check.ok);
-        assert_eq!(check.fix.as_deref(), Some("deskdive register --overwrite"));
+        assert_eq!(check.fix.as_deref(), Some("freedive register --overwrite"));
 
         let missing_field =
-            "[Desktop Entry]\nType=Application\nName=DeskDive\nExec=\"/tmp/a$b/deskdive\"\n";
+            "[Desktop Entry]\nType=Application\nName=FreeDive\nExec=\"/tmp/a$b/freedive\"\n";
         std::fs::write(&user, missing_field).unwrap();
         let check = inspect_paths(&[user], exe, &requirements());
         assert!(!check.ok);
@@ -1178,13 +1178,13 @@ mod tests {
         assert_eq!(
             paths,
             vec![
-                PathBuf::from("/home/me/.local/share/applications/deskdive.desktop"),
-                PathBuf::from("/usr/local/share/applications/deskdive.desktop"),
-                PathBuf::from("/usr/share/applications/deskdive.desktop"),
+                PathBuf::from("/home/me/.local/share/applications/freedive.desktop"),
+                PathBuf::from("/usr/local/share/applications/freedive.desktop"),
+                PathBuf::from("/usr/share/applications/freedive.desktop"),
             ]
         );
         let paths = desktop_entry_paths_from(Path::new("/home/me/.local/share"), None);
-        assert!(paths.contains(&PathBuf::from("/usr/share/applications/deskdive.desktop")));
+        assert!(paths.contains(&PathBuf::from("/usr/share/applications/freedive.desktop")));
     }
 
     #[cfg(unix)]
@@ -1193,7 +1193,7 @@ mod tests {
         use std::os::unix::fs::{PermissionsExt, symlink};
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("real.desktop");
-        let link = dir.path().join("deskdive.desktop");
+        let link = dir.path().join("freedive.desktop");
         std::fs::write(&target, "old\n").unwrap();
         std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
         symlink(&target, &link).unwrap();
@@ -1214,18 +1214,18 @@ mod tests {
     #[test]
     fn overwriting_an_existing_entry_does_not_add_nodisplay() {
         let existing =
-            "[Desktop Entry]\nType=Application\nName=DeskDive\nExec=\"/usr/bin/deskdive\"\n";
+            "[Desktop Entry]\nType=Application\nName=FreeDive\nExec=\"/usr/bin/freedive\"\n";
         let merged = merge_desktop_entry(
             Some(existing),
-            Path::new("/usr/bin/deskdive"),
+            Path::new("/usr/bin/freedive"),
             &requirements(),
         )
         .unwrap();
         assert!(!merged.contains("NoDisplay="), "{merged}");
-        let visible = "[Desktop Entry]\nType=Application\nName=DeskDive\nNoDisplay=false\nExec=\"/usr/bin/deskdive\"\n";
+        let visible = "[Desktop Entry]\nType=Application\nName=FreeDive\nNoDisplay=false\nExec=\"/usr/bin/freedive\"\n";
         let merged = merge_desktop_entry(
             Some(visible),
-            Path::new("/usr/bin/deskdive"),
+            Path::new("/usr/bin/freedive"),
             &requirements(),
         )
         .unwrap();
@@ -1237,18 +1237,18 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let shadow_dir = tempfile::tempdir().unwrap();
-        let shadow = shadow_dir.path().join("deskdive");
+        let shadow = shadow_dir.path().join("freedive");
         std::fs::write(&shadow, b"not executable\n").unwrap();
-        let program = dir.path().join("deskdive");
+        let program = dir.path().join("freedive");
         std::fs::write(&program, b"#!/bin/sh\n").unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
         let exe = std::fs::canonicalize(&program).unwrap();
         let path_env = std::env::join_paths([shadow_dir.path(), dir.path()]).unwrap();
-        let raw = "deskdive run --text-only";
+        let raw = "freedive run --text-only";
         assert!(exec_matches_in(raw, &exe, Some(path_env.as_os_str())));
         assert!(!exec_matches_in(raw, &exe, None));
         let existing =
-            "[Desktop Entry]\nType=Application\nName=DeskDive\nExec=deskdive run --text-only\n";
+            "[Desktop Entry]\nType=Application\nName=FreeDive\nExec=freedive run --text-only\n";
         let merged = merge_desktop_entry_in(
             Some(existing),
             &exe,
@@ -1257,7 +1257,7 @@ mod tests {
         )
         .unwrap();
         assert!(
-            merged.contains("Exec=deskdive run --text-only\n"),
+            merged.contains("Exec=freedive run --text-only\n"),
             "{merged}"
         );
     }
@@ -1265,7 +1265,7 @@ mod tests {
     #[test]
     fn refusing_to_overwrite_checks_existence_before_reading() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("deskdive.desktop");
+        let path = dir.path().join("freedive.desktop");
         std::fs::write(&path, [0xff, 0xfe]).unwrap();
         let error = read_existing_entry(&path, false).unwrap_err();
         assert!(error.to_string().contains("already exists"), "{error}");
@@ -1281,9 +1281,9 @@ mod tests {
     #[test]
     fn user_entry_shadows_a_system_entry_even_when_broken() {
         let dir = tempfile::tempdir().unwrap();
-        let user = dir.path().join("user/deskdive.desktop");
-        let system = dir.path().join("system/deskdive.desktop");
-        let exe = Path::new("/tmp/a$b/deskdive");
+        let user = dir.path().join("user/freedive.desktop");
+        let system = dir.path().join("system/freedive.desktop");
+        let exe = Path::new("/tmp/a$b/freedive");
         let valid = merge_desktop_entry(None, exe, &requirements()).unwrap();
         std::fs::create_dir_all(user.parent().unwrap()).unwrap();
         std::fs::create_dir_all(system.parent().unwrap()).unwrap();
@@ -1297,7 +1297,7 @@ mod tests {
             check.detail.contains(&user.display().to_string()),
             "{check:?}"
         );
-        assert_eq!(check.fix.as_deref(), Some("deskdive register --overwrite"));
+        assert_eq!(check.fix.as_deref(), Some("freedive register --overwrite"));
     }
 
     #[test]
@@ -1306,7 +1306,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("real.desktop");
         let first = dir.path().join("first.desktop");
-        let link = dir.path().join("deskdive.desktop");
+        let link = dir.path().join("freedive.desktop");
         std::fs::write(&target, "old\n").unwrap();
         symlink("real.desktop", &first).unwrap();
         symlink(&first, &link).unwrap();

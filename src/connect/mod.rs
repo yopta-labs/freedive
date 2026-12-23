@@ -1,4 +1,4 @@
-//! Host-specific DeskDive MCP registration.
+//! Host-specific FreeDive MCP registration.
 pub mod descriptor;
 #[cfg(test)]
 mod tests;
@@ -12,6 +12,7 @@ pub enum HostKind {
     #[value(alias = "claude")]
     ClaudeCode,
     Codex,
+    Freehand,
     #[value(name = "opencode", alias = "open-code")]
     OpenCode,
     Cursor,
@@ -47,13 +48,34 @@ pub fn disconnect(
 ) -> io::Result<ConnectOutcome> {
     update(host, None, config_path_override)
 }
+pub fn registered(host: HostKind, path: Option<&Path>) -> io::Result<bool> {
+    let path = host.config_path(path)?;
+    let original = read_config(host, &path)?;
+    if host == HostKind::Freehand {
+        let binary = std::env::current_exe()?;
+        let command = binary.to_str().ok_or(io::ErrorKind::InvalidInput)?;
+        return descriptor::edit(host, original.as_deref(), Some(command)).map(|s| s.is_none());
+    }
+    descriptor::edit(host, original.as_deref(), None).map(|s| s.is_some())
+}
+
+fn read_config(host: HostKind, path: &Path) -> io::Result<Option<String>> {
+    if host == HostKind::Freehand && path.is_symlink() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Freehand config is a symlink. Use --host-config with the target file.",
+        ));
+    }
+    match fs::read_to_string(path) {
+        Ok(s) => Ok(Some(s)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 fn update(host: HostKind, binary: Option<&str>, path: Option<&Path>) -> io::Result<ConnectOutcome> {
     let path = host.config_path(path)?;
-    let original = match fs::read_to_string(&path) {
-        Ok(s) => Some(s),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-        Err(e) => return Err(e),
-    };
+    let original = read_config(host, &path)?;
     let next = descriptor::edit(host, original.as_deref(), binary)?;
     let Some(next) = next else {
         return Ok(if binary.is_some() {
@@ -63,7 +85,13 @@ fn update(host: HostKind, binary: Option<&str>, path: Option<&Path>) -> io::Resu
         });
     };
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
+        let mut dirs = fs::DirBuilder::new();
+        #[cfg(unix)]
+        if host == HostKind::Freehand {
+            use std::os::unix::fs::DirBuilderExt;
+            dirs.mode(0o700);
+        }
+        dirs.recursive(true).create(parent)?;
     }
     let tmp = path.with_extension(uuid::Uuid::new_v4().to_string());
     let mut opts = fs::OpenOptions::new();
@@ -94,7 +122,7 @@ fn update(host: HostKind, binary: Option<&str>, path: Option<&Path>) -> io::Resu
 }
 fn our_executable(command: &str) -> bool {
     // Only the absolute command emitted by this installation is ours. A
-    // wrapper can share both its basename and its arguments with DeskDive.
+    // wrapper can share both its basename and its arguments with FreeDive.
     let path = Path::new(command);
     path.is_absolute() && std::env::current_exe().is_ok_and(|exe| exe == path)
 }
@@ -201,43 +229,70 @@ fn edit_json(
 }
 
 fn edit_standard_json(map: &mut Map<String, Value>, binary: Option<&str>) -> io::Result<bool> {
-    edit_mcp_servers(
-        map,
-        binary,
-        |command| json!({"command":command,"args":["mcp"]}),
-        is_managed_standard,
-    )
+    edit_mcp_servers(map, "mcpServers", binary, stdio_entry, is_managed_standard)
+}
+
+fn stdio_entry(command: &str) -> Value {
+    json!({"command": command, "args": ["mcp"]})
+}
+
+fn freehand_entry(command: &str) -> Value {
+    json!({"command": command, "args": ["mcp", "--resident"]})
+}
+
+fn managed_freehand(entry: &Value) -> bool {
+    entry
+        .get("command")
+        .and_then(Value::as_str)
+        .is_some_and(|path| our_executable(path) && *entry == freehand_entry(path))
+}
+
+fn edit_freehand_json(map: &mut Map<String, Value>, binary: Option<&str>) -> io::Result<bool> {
+    const KEY: &str = "mcp_servers";
+    if let Some(value) = map.get(KEY) {
+        let servers = value.as_object().ok_or(io::ErrorKind::InvalidData)?;
+        if let Some(command) = binary
+            && let Some(existing) = servers.get("freedive")
+            && *existing != freehand_entry(command)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "Freehand already has a different mcp_servers.freedive entry. No changes made.",
+            ));
+        }
+    }
+    edit_mcp_servers(map, KEY, binary, freehand_entry, managed_freehand)
 }
 
 fn edit_copilot_json(map: &mut Map<String, Value>, binary: Option<&str>) -> io::Result<bool> {
-    edit_mcp_servers(map, binary, copilot_entry, is_managed_copilot)
+    edit_mcp_servers(map, "mcpServers", binary, copilot_entry, is_managed_copilot)
 }
 
 fn edit_mcp_servers(
     map: &mut Map<String, Value>,
+    key: &str,
     binary: Option<&str>,
     entry: fn(&str) -> Value,
     managed: fn(&Value) -> bool,
 ) -> io::Result<bool> {
-    let key = "mcpServers";
     if let Some(command) = binary {
         let servers = map
             .entry(key)
             .or_insert_with(|| json!({}))
             .as_object_mut()
             .ok_or(io::ErrorKind::InvalidData)?;
-        if servers.contains_key("deskdive") {
+        if servers.contains_key("freedive") {
             return Ok(false);
         }
-        servers.insert("deskdive".into(), entry(command));
+        servers.insert("freedive".into(), entry(command));
     } else {
         let Some(servers) = map.get_mut(key).and_then(Value::as_object_mut) else {
             return Ok(false);
         };
-        if !servers.get("deskdive").is_some_and(managed) {
+        if !servers.get("freedive").is_some_and(managed) {
             return Ok(false);
         }
-        servers.remove("deskdive");
+        servers.remove("freedive");
         if servers.is_empty() {
             map.remove(key);
         }
@@ -257,11 +312,11 @@ fn edit_opencode_json(map: &mut Map<String, Value>, binary: Option<&str>) -> io:
             .or_insert_with(|| json!({}))
             .as_object_mut()
             .ok_or(io::ErrorKind::InvalidData)?;
-        if servers.contains_key("deskdive") {
+        if servers.contains_key("freedive") {
             return Ok(false);
         }
         servers.insert(
-            "deskdive".into(),
+            "freedive".into(),
             json!({"type":"local","command":[command,"mcp"]}),
         );
     } else {
@@ -271,10 +326,10 @@ fn edit_opencode_json(map: &mut Map<String, Value>, binary: Option<&str>) -> io:
         let Some(servers) = mcp.get_mut("servers").and_then(Value::as_object_mut) else {
             return Ok(false);
         };
-        if !servers.get("deskdive").is_some_and(is_managed_opencode) {
+        if !servers.get("freedive").is_some_and(is_managed_opencode) {
             return Ok(false);
         }
-        servers.remove("deskdive");
+        servers.remove("freedive");
         if servers.is_empty() {
             mcp.remove("servers");
         }
@@ -295,21 +350,21 @@ fn edit_toml(raw: &str, binary: Option<&str>) -> io::Result<Option<String>> {
             .or_insert(Item::Table(Table::new()))
             .as_table_like_mut()
             .ok_or(io::ErrorKind::InvalidData)?;
-        if servers.contains_key("deskdive") {
+        if servers.contains_key("freedive") {
             return Ok(None);
         }
         let mut entry = Table::new();
         entry["command"] = toml_edit::value(command);
         entry["args"] = toml_edit::value(["mcp"].into_iter().collect::<toml_edit::Array>());
-        servers.insert("deskdive", Item::Table(entry));
+        servers.insert("freedive", Item::Table(entry));
     } else {
         let Some(servers) = doc.get_mut("mcp_servers").and_then(Item::as_table_like_mut) else {
             return Ok(None);
         };
-        if !servers.get("deskdive").is_some_and(is_managed_toml) {
+        if !servers.get("freedive").is_some_and(is_managed_toml) {
             return Ok(None);
         }
-        servers.remove("deskdive");
+        servers.remove("freedive");
         if servers.is_empty() {
             doc.remove("mcp_servers");
         }

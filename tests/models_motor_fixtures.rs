@@ -1,6 +1,6 @@
 use std::{sync::Arc, time::Duration};
 
-use deskdive::{
+use freedive::{
     desktop::{Observation, Rect},
     models::{Ctx, ProfileConfig},
 };

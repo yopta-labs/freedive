@@ -411,7 +411,7 @@ impl Windows {
                 .reply()
                 .is_ok_and(|v| (v.major_version, v.minor_version) >= (0, 2))
         });
-        let timestamp_atom = atom(b"_DESKDIVE_PRESENTED")?;
+        let timestamp_atom = atom(b"_FREEDIVE_PRESENTED")?;
         let state = atom(b"_NET_WM_STATE")?;
         let above = atom(b"_NET_WM_STATE_ABOVE")?;
         let protocols = atom(b"WM_PROTOCOLS")?;
@@ -1576,7 +1576,7 @@ mod tests {
 
     // Always isolate XTest input, root properties and the CM selection.
     fn isolated(test: &str) -> XResult<bool> {
-        const CHILD: &str = "DESKDIVE_XVFB_SURFACE_CHILD";
+        const CHILD: &str = "FREEDIVE_XVFB_SURFACE_CHILD";
         if std::env::var_os(CHILD).is_none() {
             let (_display_lock, mut xvfb) = crate::xvfb::command("152")?;
             let status = xvfb

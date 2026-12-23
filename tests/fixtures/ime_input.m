@@ -13,18 +13,18 @@ static void receive(const void *context, NSWindow *window, unsigned kind, const 
         assert(length == strlen("ni") && !memcmp(bytes, "ni", length));
         assert(NSEqualRanges(selected, NSMakeRange(2, 0)));
         assert(NSEqualRanges(replacement, NSMakeRange(1, 2)));
-        deskdive_input_sync(window, "anib", 4, NSMakeRange(1, 2), NSMakeRange(3, 0));
+        freedive_input_sync(window, "anib", 4, NSMakeRange(1, 2), NSMakeRange(3, 0));
     } else if (kind == DDMark) {
         assert(length == strlen("かな") && !memcmp(bytes, "かな", length));
         assert(NSEqualRanges(selected, NSMakeRange(0, 2)));
         assert(NSEqualRanges(replacement, NSMakeRange(1, 1)));
-        deskdive_input_sync(window, "aかなb", strlen("aかなb"), NSMakeRange(1, 2), NSMakeRange(1, 2));
+        freedive_input_sync(window, "aかなb", strlen("aかなb"), NSMakeRange(1, 2), NSMakeRange(1, 2));
     } else if (kind == DDInsert) {
         assert(length == strlen("你") && !memcmp(bytes, "你", length));
         assert(replacement.location == NSNotFound);
-        deskdive_input_sync(window, "a你b", strlen("a你b"), unspecified, NSMakeRange(2, 0));
+        freedive_input_sync(window, "a你b", strlen("a你b"), unspecified, NSMakeRange(2, 0));
     } else if (kind == DDCancel) {
-        deskdive_input_sync(window, "a你b", strlen("a你b"), unspecified, NSMakeRange(2, 0));
+        freedive_input_sync(window, "a你b", strlen("a你b"), unspecified, NSMakeRange(2, 0));
     }
 }
 
@@ -45,12 +45,12 @@ int main(void) {
         [NSApplication sharedApplication];
         NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(100, 80, 400, 44)
             styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
-        deskdive_input_install(window, NULL, receive);
-        DeskDiveInputView *view = (DeskDiveInputView *)window.contentView;
+        freedive_input_install(window, NULL, receive);
+        FreeDiveInputView *view = (FreeDiveInputView *)window.contentView;
         assert([view conformsToProtocol:@protocol(NSTextInputClient)]);
-        assert(deskdive_input_focus(window, true, false));
+        assert(freedive_input_focus(window, true, false));
 
-        deskdive_input_sync(window, "a😀b", strlen("a😀b"), unspecified, NSMakeRange(4, 0));
+        freedive_input_sync(window, "a😀b", strlen("a😀b"), unspecified, NSMakeRange(4, 0));
         NSRange actual;
         NSAttributedString *pair = [view attributedSubstringForProposedRange:NSMakeRange(1, 2)
                                                                 actualRange:&actual];
@@ -67,19 +67,19 @@ int main(void) {
         NSRange mark = ((NSRange (*)(id, SEL))objc_msgSend)(view, @selector(markedRange));
         assert(NSEqualRanges(mark, NSMakeRange(1, 2)));
         NSRect local = NSMakeRect(42, 12, 0, 20);
-        deskdive_input_anchor(window, local);
+        freedive_input_anchor(window, local);
         NSRect screen = firstRect(view, view.selectedRange, &actual);
         assert(NSEqualRects(screen, [window convertRectToScreen:local]));
         assert(NSEqualRanges(actual, NSMakeRange(3, 0)));
         [window setFrameOrigin:NSMakePoint(-180, 190)];
         assert(NSEqualRects(firstRect(view, view.selectedRange, NULL), [window convertRectToScreen:local]));
 
-        assert(deskdive_input_focus(window, false, false));
+        assert(freedive_input_focus(window, false, false));
         [view unmarkText];
         [view insertText:@"stale" replacementRange:unspecified];
         assert(count == 1 && view.hasMarkedText);
         assert(NSEqualRects(firstRect(view, view.selectedRange, NULL), NSZeroRect));
-        assert(deskdive_input_focus(window, true, false));
+        assert(freedive_input_focus(window, true, false));
         assert(NSEqualRanges(view.markedRange, mark));
         [view insertText:@"你" replacementRange:unspecified];
         [view unmarkText];
@@ -101,7 +101,7 @@ int main(void) {
         // callbacks from the old context even after discardMarkedText returns.
         [view setMarkedText:@"かな" selectedRange:NSMakeRange(0, 2) replacementRange:NSMakeRange(1, 1)];
         assert(count == 6 && last == DDMark && view.hasMarkedText);
-        assert(deskdive_input_focus(window, false, true));
+        assert(freedive_input_focus(window, false, true));
         [view insertText:@"仮名" replacementRange:unspecified];
         [view unmarkText];
         [view setMarkedText:@"late" selectedRange:NSMakeRange(4, 0) replacementRange:unspecified];
@@ -109,7 +109,7 @@ int main(void) {
         assert(count == 6 && !view.hasMarkedText && !view->document.length);
         assert(NSEqualRanges(view.selectedRange, NSMakeRange(0, 0)));
         assert(NSEqualRanges(view.markedRange, unspecified));
-        assert(deskdive_input_focus(window, true, false));
+        assert(freedive_input_focus(window, true, false));
         [view unmarkText];
         assert(count == 6 && !view.hasMarkedText && window.firstResponder == view);
     }

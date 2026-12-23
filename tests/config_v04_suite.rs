@@ -1,4 +1,4 @@
-use deskdive::{
+use freedive::{
     config::{
         AppConfig, CredentialsStore, EnvFileStore, ModelEdit, ProviderConfig, SecretSource,
         SecretValue,
@@ -106,7 +106,7 @@ locale = 'en' # operator language
 
 #[test]
 fn v05_extensions_default_off_and_unversioned_sections_select_v1() {
-    use deskdive::config::SurfaceSource;
+    use freedive::config::SurfaceSource;
 
     for app in [
         AppConfig::default(),
@@ -171,7 +171,7 @@ fn v05_extensions_default_off_and_unversioned_sections_select_v1() {
 
 #[test]
 fn v05_settings_round_trip_and_reach_control_config() {
-    use deskdive::{config::SurfaceSource, control::ControlConfig};
+    use freedive::{config::SurfaceSource, control::ControlConfig};
 
     let app = AppConfig::from_toml_str(V05_SETTINGS).unwrap();
     assert_eq!(app.version, Some(1));
@@ -302,7 +302,7 @@ fn v05_settings_reject_unknown_fields_and_invalid_values() {
 
 #[test]
 fn runtime_edits_preserve_all_v05_sections_and_comments() {
-    use deskdive::{control::ActionPacing, i18n::Locale};
+    use freedive::{control::ActionPacing, i18n::Locale};
 
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.toml");
@@ -349,7 +349,7 @@ fn v1_settings_without_routing_use_all_five_defaults() {
 
 #[test]
 fn tray_only_round_trips_with_all_six_kebab_case_anchors() {
-    use deskdive::config::{HudAnchor, HudStyle};
+    use freedive::config::{HudAnchor, HudStyle};
 
     for (name, anchor) in [
         ("top-left", HudAnchor::TopLeft),
@@ -405,10 +405,10 @@ fn screenshots_only_v1_preserves_the_directory_across_serialization_and_edits() 
 
 #[test]
 fn shared_provider_overrides_only_the_model() {
-    let config = AppConfig::from_file("deskdive.example.toml").unwrap();
+    let config = AppConfig::from_file("freedive.example.toml").unwrap();
     let mut app = config.clone();
     app.providers.get_mut("shared").unwrap().api_key_env =
-        Some("DESKDIVE_V04_UNSET_TEST_KEY".into());
+        Some("FREEDIVE_V04_UNSET_TEST_KEY".into());
     let temp = tempfile::tempdir().unwrap();
     let store = EnvFileStore::new(temp.path().join("env"));
     store
@@ -494,7 +494,7 @@ fn legacy_file_round_trips_without_an_edit() {
     );
     assert_eq!(
         resolved.timeout,
-        deskdive::control::ControlConfig::default().model_timeout
+        freedive::control::ControlConfig::default().model_timeout
     );
     assert_eq!(resolved.source, SecretSource::EnvVar);
     assert_eq!(fs::read_to_string(file).unwrap(), LEGACY);
@@ -521,7 +521,7 @@ fn migration_preserves_comments_and_checks_preview_at_apply() {
     assert!(
         preview
             .diff
-            .starts_with("--- a/deskdive.toml\n+++ b/deskdive.toml\n@@")
+            .starts_with("--- a/freedive.toml\n+++ b/freedive.toml\n@@")
     );
     assert!(preview.diff.contains("-[profiles.fast]"));
     assert!(preview.diff.contains("+[providers.fast]"));
@@ -608,7 +608,7 @@ monitor_id = "secondary"
 
 #[test]
 fn intervention_and_pointing_settings_are_independent_and_opt_in() {
-    use deskdive::control::{ControlConfig, UnknownTextFocus};
+    use freedive::control::{ControlConfig, UnknownTextFocus};
     for app in [
         AppConfig::default(),
         AppConfig::from_toml_str("version = 1").unwrap(),
@@ -642,7 +642,7 @@ fn intervention_and_pointing_settings_are_independent_and_opt_in() {
 
 #[test]
 fn public_http_metadata_and_language_survive_resolution_but_not_legacy_projection() {
-    use deskdive::models::{Catalog, RoutePlan, SpeechPlan};
+    use freedive::models::{Catalog, RoutePlan, SpeechPlan};
     let defaults = ProviderConfig::default();
     assert!(defaults.http_headers.is_empty());
     assert_eq!(defaults.transcription_language, None);
@@ -743,7 +743,7 @@ dir = 'stills' # keep
     save_runtime_settings_patch(
         &path,
         &RuntimeSettingsPatch {
-            locale: Some(deskdive::i18n::Locale::De),
+            locale: Some(freedive::i18n::Locale::De),
             ..Default::default()
         },
     )
@@ -803,7 +803,7 @@ transcription_language = 'fr'
 
 #[test]
 fn public_http_headers_reject_collisions_secrets_and_reserved_wire_fields() {
-    use deskdive::config::PublicHttpHeaders;
+    use freedive::config::PublicHttpHeaders;
     use serde_json::{from_value, json};
     for name in [
         "",
@@ -879,7 +879,7 @@ async fn direct_websocket_handshake_carries_auth_but_no_public_http_metadata() {
     let server = async {
         let (stream, _) = listener.accept().await.unwrap();
         let mut socket = accept_hdr_async(stream, |req: &Request, res: Response| {
-            assert_eq!(req.headers()["x-goog-api-key"], "deskdive");
+            assert_eq!(req.headers()["x-goog-api-key"], "freedive");
             assert!(!req.headers().contains_key("x-project"));
             Ok(res)
         })
@@ -892,7 +892,7 @@ async fn direct_websocket_handshake_carries_auth_but_no_public_http_metadata() {
             .unwrap();
     };
     let store = EnvFileStore::new("unused");
-    let connect = deskdive::models::routing::authenticate_realtime(&provider, &store);
+    let connect = freedive::models::routing::authenticate_realtime(&provider, &store);
     tokio::time::timeout(Duration::from_secs(5), async {
         let (authenticated, ()) = tokio::join!(connect, server);
         assert!(authenticated);
@@ -904,7 +904,7 @@ async fn direct_websocket_handshake_carries_auth_but_no_public_http_metadata() {
 #[test]
 fn malformed_toml_returns_config_error() {
     let temp = tempfile::tempdir().unwrap();
-    let file = temp.path().join("deskdive.toml");
+    let file = temp.path().join("freedive.toml");
     let keys = ["a"; 81].join(".");
     fs::write(&file, format!("x = {{ {keys}, b }}\n[c]\n")).unwrap();
 
@@ -957,7 +957,7 @@ fn reject_bad_references_and_never_serialize_literals() {
         "ghp_secret",
         "sk_live_example",
     ] {
-        let mut app = AppConfig::from_file("deskdive.example.toml").unwrap();
+        let mut app = AppConfig::from_file("freedive.example.toml").unwrap();
         app.providers.get_mut("shared").unwrap().credential_name = Some(raw.into());
         assert!(toml::to_string(&app).is_err());
         let err = app.validate().unwrap_err();
@@ -1039,7 +1039,7 @@ fn credentials_precedence_redaction_and_atomic_concurrent_updates() {
     };
     let before = fs::read(&store.path).unwrap();
     let (key, source) = store.resolve(&p).unwrap();
-    assert_eq!(key.unwrap().expose(), "deskdive");
+    assert_eq!(key.unwrap().expose(), "freedive");
     assert_eq!(source, SecretSource::EnvVar);
     assert_eq!(before, fs::read(&store.path).unwrap());
     std::thread::scope(|scope| {
@@ -1048,7 +1048,7 @@ fn credentials_precedence_redaction_and_atomic_concurrent_updates() {
             scope.spawn(move || store.store(name, &SecretValue::new(name)).unwrap());
         }
     });
-    p.api_key_env = Some("DESKDIVE_V04_UNSET_TEST_KEY".into());
+    p.api_key_env = Some("FREEDIVE_V04_UNSET_TEST_KEY".into());
     assert_eq!(store.resolve(&p).unwrap().0.unwrap().expose(), "secret=123");
     store.remove("account-one").unwrap();
     assert!(store.resolve(&p).is_err());
@@ -1081,11 +1081,11 @@ fn doctor_does_not_require_vlx_workers_for_local_systemone() {
         fs::write(&path, format!(
             "version=1\n[routing]\nverify='check'\n[providers.check]\nkind='{kind}'\nendpoint='http://127.0.0.1:1/v1/systemone'"
         )).unwrap();
-        let output = Command::new(env!("CARGO_BIN_EXE_deskdive"))
+        let output = Command::new(env!("CARGO_BIN_EXE_freedive"))
             .args(["doctor", "--json", "--config"])
             .arg(&path)
             .env("HOME", dir.path())
-            .env("DESKDIVE_DOCTOR_ALL_ROUTES", "0")
+            .env("FREEDIVE_DOCTOR_ALL_ROUTES", "0")
             .env_remove("DISPLAY")
             .env_remove("WAYLAND_DISPLAY")
             .output()
@@ -1118,13 +1118,13 @@ api_key_env="UNUSED_TEST_KEY"
     )
     .unwrap();
     for all in [false, true] {
-        let output = Command::new(env!("CARGO_BIN_EXE_deskdive"))
+        let output = Command::new(env!("CARGO_BIN_EXE_freedive"))
             .args(["doctor", "--json", "--config"])
             .arg(&file)
             .env("HOME", temp.path())
             .env_remove("DISPLAY")
             .env_remove("WAYLAND_DISPLAY")
-            .env_remove("DESKDIVE_DOCTOR_ALL_ROUTES")
+            .env_remove("FREEDIVE_DOCTOR_ALL_ROUTES")
             .args(all.then_some("--all-routes"))
             .output()
             .unwrap();
@@ -1177,7 +1177,7 @@ async fn probes_attempt_once_and_do_not_echo_server_data() {
 
 #[tokio::test]
 async fn doctor_checks_each_distinct_resolved_model_for_a_shared_provider() {
-    use deskdive::models::ModelError;
+    use freedive::models::ModelError;
     use std::sync::Mutex;
 
     #[derive(Default)]

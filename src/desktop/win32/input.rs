@@ -1,5 +1,5 @@
 #[cfg(not(windows))]
-use deskdive::desktop::PhysicalF8;
+use freedive::desktop::PhysicalF8;
 use std::{
     cell::{Cell, RefCell},
     collections::VecDeque,
@@ -693,7 +693,7 @@ mod native {
         let (tx, rx) = broadcast::channel(EVENT_CAPACITY);
         let (ready, installed) = mpsc::sync_channel(1);
         let thread = std::thread::Builder::new()
-            .name("deskdive-input".into())
+            .name("freedive-input".into())
             .spawn(move || {
                 if let Err(error) = watch(&tx, ready, scroll_owners) {
                     let _ = tx.send(Err(error.to_string()));

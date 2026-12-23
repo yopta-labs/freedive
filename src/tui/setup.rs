@@ -125,7 +125,7 @@ impl Wizard {
             presets: Preset::choices(),
             selected: 0,
             mode: ExecutionMode::Standard,
-            pacing: ActionPacing::Standard,
+            pacing: crate::config::ControlSettings::default().pacing,
             display: Display::detect(),
             form: None,
             custom: None,

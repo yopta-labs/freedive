@@ -232,7 +232,7 @@ impl Supervisor for OsSupervisor {
                 let mut supervisors = SUPERVISORS.lock().unwrap();
                 supervisors.retain(|(_, thread)| !thread.is_finished());
                 let thread = thread::Builder::new()
-                    .name("deskdive-helper".into())
+                    .name("freedive-helper".into())
                     .spawn(move || supervise(&config, session, started, ready))
                     .map_err(|_| HelperError::SpawnFailed)?;
                 supervisors.push((token, thread));

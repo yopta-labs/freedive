@@ -186,7 +186,7 @@ impl Capture {
                 && attrs.map_state == xproto::MapState::VIEWABLE
             {
                 return Err(DesktopError::Unavailable(
-                    "Another DeskDive HUD is visible on X11".into(),
+                    "Another FreeDive HUD is visible on X11".into(),
                 )
                 .into());
             }

@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use deskdive::{
+use freedive::{
     audio::{AudioBackend, AudioError, Pcm},
     control::*,
     desktop::{
@@ -112,7 +112,7 @@ fn duplex_harness() -> Arc<Harness> {
 }
 
 async fn dormant_control() -> (Arc<Harness>, ControlHandle) {
-    use deskdive::models::{ConnectionId, brain::history::EpochId};
+    use freedive::models::{ConnectionId, brain::history::EpochId};
     let io = duplex_harness();
     let control = io.start().await;
     control
@@ -323,8 +323,8 @@ async fn a_capture_only_desktop_can_be_watched_but_never_driven() {
         }),
         Update::Ready(Action::Text("hello".into())),
         // Each of these would start a process or send input.
-        semantic("open_url", "deskdive-test://never"),
-        semantic("launch_app", "deskdive-no-such-app"),
+        semantic("open_url", "freedive-test://never"),
+        semantic("launch_app", "freedive-no-such-app"),
         semantic("focus_window", "Editor"),
         semantic("clipboard_paste", "hello"),
         semantic("click", "OK"),
@@ -785,8 +785,8 @@ struct QuartzDesktop {
 impl DesktopBackend for QuartzDesktop {
     fn preflight<'a>(
         &'a self,
-        target: &'a deskdive::desktop::TargetBinding,
-    ) -> BoxFuture<'a, deskdive::desktop::CheckResult> {
+        target: &'a freedive::desktop::TargetBinding,
+    ) -> BoxFuture<'a, freedive::desktop::CheckResult> {
         self.io.preflight(target)
     }
     fn capabilities(&self) -> Capabilities {
@@ -870,7 +870,7 @@ async fn quartz_control(mode: ExecutionMode) -> (Arc<QuartzDesktop>, ControlHand
 
 #[tokio::test]
 async fn unknown_focus_requires_a_named_private_review_for_each_operation() {
-    use deskdive::overlay::ReviewAction;
+    use freedive::overlay::ReviewAction;
     for mode in [ExecutionMode::Standard, ExecutionMode::StepConfirm] {
         let (desktop, control) = quartz_control(mode).await;
         let io = &desktop.io;
@@ -2153,8 +2153,8 @@ impl DesktopBackend for AdvancingDesktop {
     }
     fn preflight<'a>(
         &'a self,
-        target: &'a deskdive::desktop::TargetBinding,
-    ) -> BoxFuture<'a, deskdive::desktop::CheckResult> {
+        target: &'a freedive::desktop::TargetBinding,
+    ) -> BoxFuture<'a, freedive::desktop::CheckResult> {
         self.0.preflight(target)
     }
     fn observe(&self, request: CaptureRequest) -> BoxFuture<'_, Result<Observation, DesktopError>> {
@@ -3443,7 +3443,7 @@ async fn brain_at(
 
 #[tokio::test]
 async fn brain_recovers_after_capture_loss_only_through_bare_inspect_or_wait() {
-    use deskdive::models::{
+    use freedive::models::{
         ConnectionId,
         brain::{PromptEpoch, history::EpochId},
     };
@@ -3466,7 +3466,7 @@ async fn brain_recovers_after_capture_loss_only_through_bare_inspect_or_wait() {
         let delivered = |id| {
             tx.unbounded_send(BrainEvent::FrameDelivery {
                 epoch,
-                delivery: deskdive::frame::FrameDelivery::Sent(id),
+                delivery: freedive::frame::FrameDelivery::Sent(id),
             })
             .unwrap()
         };
@@ -3643,8 +3643,8 @@ async fn idle_speech_wins_over_simultaneous_brain_completion() {
     assert_eq!(io.brains.lock().unwrap().len(), 2);
 }
 
-fn passthrough_speech() -> Arc<dyn deskdive::models::Speech> {
-    deskdive::models::speech::build(
+fn passthrough_speech() -> Arc<dyn freedive::models::Speech> {
+    freedive::models::speech::build(
         &ProfileConfig {
             adapter: "passthrough".into(),
             model: None,
@@ -3681,7 +3681,7 @@ async fn duplex_speech_keeps_bounded_deadline_and_passthrough_ignores_idle_deadl
     tx.unbounded_send(vec![7, 8]).unwrap();
     assert_eq!(
         futures::TryStreamExt::try_next(&mut stream).await.unwrap(),
-        Some(deskdive::models::SpeechEvent::Audio(vec![7, 8]))
+        Some(freedive::models::SpeechEvent::Audio(vec![7, 8]))
     );
     cancel.cancel();
     assert!(matches!(
@@ -3693,12 +3693,12 @@ async fn duplex_speech_keeps_bounded_deadline_and_passthrough_ignores_idle_deadl
         io: Arc<Harness>,
         deadlines: Arc<std::sync::Mutex<Vec<Instant>>>,
     }
-    impl deskdive::models::Speech for SpeechDeadlineRecorder {
+    impl freedive::models::Speech for SpeechDeadlineRecorder {
         fn open(
             &self,
             ctx: Ctx,
-            input: deskdive::models::Input<Pcm>,
-        ) -> deskdive::models::Output<deskdive::models::SpeechEvent> {
+            input: freedive::models::Input<Pcm>,
+        ) -> freedive::models::Output<freedive::models::SpeechEvent> {
             self.deadlines.lock().unwrap().push(ctx.deadline);
             self.io.open(ctx, input)
         }
@@ -3739,12 +3739,12 @@ async fn brain_error_during_local_review_reports_error_without_cancelling_review
     struct FailBrain {
         tx: Arc<std::sync::Mutex<Option<BrainFeed>>>,
     }
-    impl deskdive::models::Brain for FailBrain {
+    impl freedive::models::Brain for FailBrain {
         fn open(
             &self,
             _ctx: Ctx,
-            _input: deskdive::models::Input<BrainInput>,
-        ) -> deskdive::models::Output<BrainEvent> {
+            _input: freedive::models::Input<BrainInput>,
+        ) -> freedive::models::Output<BrainEvent> {
             let (tx, rx) = futures::channel::mpsc::unbounded();
             *self.tx.lock().unwrap() = Some(tx);
             Box::pin(rx)
@@ -3942,12 +3942,12 @@ async fn brain_eof_during_playback_preserves_active_microphone_recognizer() {
         calls: Arc<std::sync::atomic::AtomicUsize>,
         drop_first: Arc<tokio::sync::Notify>,
     }
-    impl deskdive::models::Brain for ClosingBrain {
+    impl freedive::models::Brain for ClosingBrain {
         fn open(
             &self,
             _ctx: Ctx,
-            mut input: deskdive::models::Input<BrainInput>,
-        ) -> deskdive::models::Output<BrainEvent> {
+            mut input: freedive::models::Input<BrainInput>,
+        ) -> freedive::models::Output<BrainEvent> {
             let call = self.calls.fetch_add(1, Ordering::Relaxed);
             let drop_first = self.drop_first.clone();
             if call == 0 {
@@ -4163,7 +4163,7 @@ impl GatedDuplex {
     async fn connect_with(
         io: Arc<Harness>,
         desktop: Arc<dyn DesktopBackend>,
-        speech: Arc<dyn deskdive::models::Speech>,
+        speech: Arc<dyn freedive::models::Speech>,
     ) -> (Arc<Self>, ControlHandle) {
         let duplex = Arc::new(Self {
             io: io.clone(),
@@ -4196,7 +4196,7 @@ impl GatedDuplex {
     }
 }
 
-impl deskdive::models::Brain for GatedDuplex {
+impl freedive::models::Brain for GatedDuplex {
     fn open(&self, _: Ctx, input: Input<BrainInput>) -> Output<BrainEvent> {
         *self.input.lock().unwrap() = Some(input);
         let mut events = self.events.0.lock().unwrap();
@@ -4205,7 +4205,7 @@ impl deskdive::models::Brain for GatedDuplex {
         }
         let finished = self.finished.clone();
         let text_read = self.text_read.clone();
-        let projection = deskdive::models::exchange::ExchangeContext::current();
+        let projection = freedive::models::exchange::ExchangeContext::current();
         events
             .stream()
             .inspect(move |event| {
@@ -4504,7 +4504,7 @@ async fn duplex_interruptions_and_brain_errors_preempt_work_and_playback() {
 
 #[tokio::test]
 async fn fresh_cancellation_after_barge_in_pauses_before_a_replacement_frame() {
-    use deskdive::models::{ConnectionId, brain::history::EpochId};
+    use freedive::models::{ConnectionId, brain::history::EpochId};
     let io = duplex_harness();
     let (duplex, control) = GatedDuplex::start(io.clone()).await;
     let _input = duplex.read_opening().await;
@@ -5390,8 +5390,8 @@ impl DesktopBackend for SwitchingDesktop {
     }
     fn preflight<'a>(
         &'a self,
-        target: &'a deskdive::desktop::TargetBinding,
-    ) -> BoxFuture<'a, deskdive::desktop::CheckResult> {
+        target: &'a freedive::desktop::TargetBinding,
+    ) -> BoxFuture<'a, freedive::desktop::CheckResult> {
         self.0.preflight(target)
     }
     fn paste_chord(&self) -> Vec<String> {
@@ -5598,7 +5598,7 @@ async fn instant_commands_use_the_desktop_and_leave_brain_for_other_prompts() {
 async fn instant_urls_use_the_native_launcher_and_require_destructive_review() {
     use std::{env, fs, os::unix::fs::PermissionsExt};
 
-    const LOG: &str = "DESKDIVE_TEST_INSTANT_URL_LOG";
+    const LOG: &str = "FREEDIVE_TEST_INSTANT_URL_LOG";
     let Some(log) = env::var_os(LOG) else {
         // Give only this test process a fake xdg-open, with no browser or network.
         let dir = tempfile::tempdir().unwrap();
@@ -5609,7 +5609,7 @@ async fn instant_urls_use_the_native_launcher_and_require_destructive_review() {
                 "#!/bin/sh\n",
                 "[ \"$#\" -eq 1 ] || exit 1\n",
                 "[ \"$1\" != \"https://example.com/delete/fail\" ] || exit 7\n",
-                "printf '%s\\n' \"$1\" >> \"$DESKDIVE_TEST_INSTANT_URL_LOG\"\n",
+                "printf '%s\\n' \"$1\" >> \"$FREEDIVE_TEST_INSTANT_URL_LOG\"\n",
             ),
         )
         .unwrap();
@@ -5950,7 +5950,7 @@ struct WakingBrain {
     cancel: Arc<std::sync::Mutex<Option<BrainEvent>>>,
 }
 
-impl deskdive::models::Brain for WakingBrain {
+impl freedive::models::Brain for WakingBrain {
     fn open(&self, _: Ctx, input: Input<BrainInput>) -> Output<BrainEvent> {
         *self.input.lock().unwrap() = Some(input);
         let mut rx = self.events.stream();
@@ -6094,7 +6094,7 @@ struct CoopBrain {
     budget_exhausted: Arc<std::sync::atomic::AtomicBool>,
 }
 
-impl deskdive::models::Brain for CoopBrain {
+impl freedive::models::Brain for CoopBrain {
     fn open(&self, _: Ctx, input: Input<BrainInput>) -> Output<BrainEvent> {
         use futures::{FutureExt as _, stream};
         use std::task::Poll;
@@ -6522,8 +6522,8 @@ async fn instant_tab_switch_rechecks_live_focus_before_sending_key() {
     impl DesktopBackend for FocusShiftDesktop {
         fn preflight<'a>(
             &'a self,
-            target: &'a deskdive::desktop::TargetBinding,
-        ) -> BoxFuture<'a, deskdive::desktop::CheckResult> {
+            target: &'a freedive::desktop::TargetBinding,
+        ) -> BoxFuture<'a, freedive::desktop::CheckResult> {
             self.io.preflight(target)
         }
         fn observe(
@@ -6608,10 +6608,10 @@ async fn instant_tab_switch_rechecks_live_focus_before_sending_key() {
 async fn voice_tab_switch_from_listening_retires_generation() {
     struct NextTabSpeech;
 
-    impl deskdive::models::Speech for NextTabSpeech {
-        fn open(&self, _ctx: Ctx, input: Input<Pcm>) -> Output<deskdive::models::SpeechEvent> {
+    impl freedive::models::Speech for NextTabSpeech {
+        fn open(&self, _ctx: Ctx, input: Input<Pcm>) -> Output<freedive::models::SpeechEvent> {
             input
-                .map(|_| Ok(deskdive::models::SpeechEvent::Final("next tab".into())))
+                .map(|_| Ok(freedive::models::SpeechEvent::Final("next tab".into())))
                 .boxed()
         }
     }
@@ -6798,7 +6798,7 @@ async fn click_confirm(
     io: &support::Harness,
     control: &ControlHandle,
     id: u64,
-) -> Result<ResultMsg, Arc<deskdive::control::ControlError>> {
+) -> Result<ResultMsg, Arc<freedive::control::ControlError>> {
     let mut outcomes = control.review_outcomes();
     io.confirm(id);
     let (attempt, result) = tokio::time::timeout(Duration::from_secs(3), outcomes.recv())
@@ -6811,7 +6811,7 @@ async fn click_confirm(
 
 #[tokio::test]
 async fn dry_run_locates_and_returns_the_numbered_hud_preview_without_actuating() {
-    use deskdive::overlay::HudPresentation;
+    use freedive::overlay::HudPresentation;
     let io = Arc::new(Harness::default());
     io.capture_only.store(true, Ordering::Relaxed);
     let control = io
@@ -6899,7 +6899,7 @@ async fn changed_pixels_or_invalid_locations_cannot_authorize_a_query() {
 
 #[tokio::test]
 async fn review_listens_for_early_stop_but_spoken_confirmation_has_no_authority() {
-    use deskdive::models::SpeechEvent::*;
+    use freedive::models::SpeechEvent::*;
     let recorder = Recorder::listening(false);
     let control = recorder.start().await;
     review(&control, delete()).await;
@@ -6914,7 +6914,7 @@ async fn review_listens_for_early_stop_but_spoken_confirmation_has_no_authority(
 #[tokio::test]
 async fn russian_speech_can_stop_or_pause_review_but_never_approve_it() {
     use SessionState::{Paused, Terminated};
-    use deskdive::models::SpeechEvent::{Final, Partial};
+    use freedive::models::SpeechEvent::{Final, Partial};
 
     for (event, expected) in [
         (Partial("СТОП!".into()), Terminated),
@@ -6943,7 +6943,7 @@ async fn russian_speech_can_stop_or_pause_review_but_never_approve_it() {
 
 #[tokio::test]
 async fn wake_filters_pcm_and_background_before_provisional_and_committed_commands() {
-    use deskdive::models::SpeechEvent::*;
+    use freedive::models::SpeechEvent::*;
     let recorder = Recorder::listening(true);
     let io = &recorder.io;
     let control = start_control(
@@ -6990,7 +6990,7 @@ async fn wake_filters_pcm_and_background_before_provisional_and_committed_comman
 
 #[tokio::test]
 async fn dictated_text_is_sliced_only_from_committed_asr() {
-    use deskdive::models::SpeechEvent::*;
+    use freedive::models::SpeechEvent::*;
     let recorder = Recorder::listening(false);
     let control = recorder.start().await;
     recorder
@@ -7015,7 +7015,7 @@ async fn dictated_text_is_sliced_only_from_committed_asr() {
 
 #[test]
 fn heard_prefix_requires_matching_playback_evidence() {
-    use deskdive::{
+    use freedive::{
         audio::{MockAudio, PlaybackPosition, heard_prefix},
         models::{OutputId, PlaybackKey, PlaybackPrecision::*, brain::history::EpochId},
     };
@@ -7049,7 +7049,7 @@ fn heard_prefix_requires_matching_playback_evidence() {
 
 #[tokio::test]
 async fn barge_in_samples_the_active_output_before_flushing() {
-    use deskdive::{
+    use freedive::{
         audio::{MockAudio, PlaybackPosition},
         models::PlaybackPrecision::*,
     };
@@ -7115,7 +7115,7 @@ async fn barge_in_samples_the_active_output_before_flushing() {
 
 #[tokio::test]
 async fn streaming_previews_skip_addressability_and_only_finals_reach_the_decider() {
-    use deskdive::models::{decider::*, speech};
+    use freedive::models::{decider::*, speech};
     use tokio::{io::AsyncWriteExt, net::TcpListener};
     type Request = (Ctx, String, Vec<String>);
     struct Decisions(tokio::sync::mpsc::UnboundedSender<Request>);
@@ -7260,7 +7260,7 @@ async fn streaming_previews_skip_addressability_and_only_finals_reach_the_decide
 
 #[tokio::test]
 async fn replaced_utterance_cannot_commit_after_a_local_command() {
-    use deskdive::models::SpeechEvent::*;
+    use freedive::models::SpeechEvent::*;
     let recorder = Recorder::listening(false);
     let control = recorder.start().await;
     recorder.recognition.push(Ok(SpeechStarted));
@@ -7288,7 +7288,7 @@ async fn replaced_utterance_cannot_commit_after_a_local_command() {
 
 #[tokio::test]
 async fn wake_words_with_local_decider_do_not_drop_stripped_command() {
-    use deskdive::models::{LocalDecider, SpeechEvent::*};
+    use freedive::models::{LocalDecider, SpeechEvent::*};
     let recorder = Recorder::listening(true);
     let io = &recorder.io;
     let control = start_control(
@@ -7329,10 +7329,10 @@ async fn wake_words_with_local_decider_do_not_drop_stripped_command() {
 }
 
 async fn aggregate_control(
-    lifecycle: deskdive::models::LifecycleCapabilities,
+    lifecycle: freedive::models::LifecycleCapabilities,
 ) -> (ControlHandle, tokio::net::TcpListener) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let gateway = deskdive::models::aggregate::build_with_lifecycle(
+    let gateway = freedive::models::aggregate::build_with_lifecycle(
         &ProfileConfig {
             adapter: "aggregate".into(),
             endpoint: Some(format!("ws://{}", listener.local_addr().unwrap())),
@@ -7353,7 +7353,7 @@ async fn aggregate_control(
 
 #[tokio::test]
 async fn brain_handover_keeps_the_dispatch_outcome_without_the_local_dictation() {
-    let (control, listener) = aggregate_control(deskdive::models::LifecycleCapabilities {
+    let (control, listener) = aggregate_control(freedive::models::LifecycleCapabilities {
         install_snapshot: true,
         ..Default::default()
     })
@@ -7388,8 +7388,8 @@ async fn brain_handover_keeps_the_dispatch_outcome_without_the_local_dictation()
 #[cfg(unix)]
 #[tokio::test]
 async fn unsupported_aggregate_reload_rejects_remember_before_persisting() {
-    use deskdive::{config::MemoryStore, models::LifecycleOperation};
-    const HOME: &str = "DESKDIVE_REJECT_REMEMBER_HOME";
+    use freedive::{config::MemoryStore, models::LifecycleOperation};
+    const HOME: &str = "FREEDIVE_REJECT_REMEMBER_HOME";
     let Some(home) = std::env::var_os(HOME) else {
         let tmp = tempfile::tempdir().unwrap();
         let status = std::process::Command::new(std::env::current_exe().unwrap())
@@ -7408,7 +7408,7 @@ async fn unsupported_aggregate_reload_rejects_remember_before_persisting() {
     };
     assert_eq!(std::env::home_dir().unwrap().as_os_str(), home);
     let store = MemoryStore::new(
-        deskdive::config::default_config_dir().unwrap(),
+        freedive::config::default_config_dir().unwrap(),
         &config().memory.profile,
     )
     .unwrap();
@@ -7451,7 +7451,7 @@ async fn hud_editing_remember_returns_to_active_state() {
 
 #[tokio::test]
 async fn noop_overlay_refuses_confirmation_gated_actions_outside_mcp() {
-    use deskdive::{overlay::NoopOverlay, ui_copy::ERR_REVIEW_UNAVAILABLE};
+    use freedive::{overlay::NoopOverlay, ui_copy::ERR_REVIEW_UNAVAILABLE};
 
     let io = Arc::new(Harness::default());
     let control = io
@@ -7520,7 +7520,7 @@ async fn noop_overlay_refuses_confirmation_gated_actions_outside_mcp() {
 
 #[tokio::test]
 async fn noop_overlay_step_confirm_refuses_safe_action_without_entering_reviewing() {
-    use deskdive::{overlay::NoopOverlay, ui_copy::ERR_REVIEW_UNAVAILABLE};
+    use freedive::{overlay::NoopOverlay, ui_copy::ERR_REVIEW_UNAVAILABLE};
 
     let io = Arc::new(Harness::default());
     let control = io
@@ -7553,7 +7553,7 @@ async fn noop_overlay_step_confirm_refuses_safe_action_without_entering_reviewin
 
 #[tokio::test]
 async fn noop_overlay_mixed_action_block_aborts_on_destructive_step_without_reviewing() {
-    use deskdive::{overlay::NoopOverlay, ui_copy::ERR_REVIEW_UNAVAILABLE};
+    use freedive::{overlay::NoopOverlay, ui_copy::ERR_REVIEW_UNAVAILABLE};
 
     let io = Arc::new(Harness::default());
     let control = io
@@ -7607,7 +7607,7 @@ async fn noop_overlay_mixed_action_block_aborts_on_destructive_step_without_revi
 
 #[tokio::test]
 async fn noop_overlay_refusal_does_not_leave_stale_review_observation() {
-    use deskdive::{desktop::FakeDesktop, overlay::NoopOverlay, ui_copy::ERR_REVIEW_UNAVAILABLE};
+    use freedive::{desktop::FakeDesktop, overlay::NoopOverlay, ui_copy::ERR_REVIEW_UNAVAILABLE};
 
     let io = Arc::new(Harness::default());
     let desktop = Arc::new(FakeDesktop::new());
@@ -7721,8 +7721,8 @@ impl FocusDesktopWrapper {
 impl DesktopBackend for FocusDesktopWrapper {
     fn preflight<'a>(
         &'a self,
-        target: &'a deskdive::desktop::TargetBinding,
-    ) -> BoxFuture<'a, deskdive::desktop::CheckResult> {
+        target: &'a freedive::desktop::TargetBinding,
+    ) -> BoxFuture<'a, freedive::desktop::CheckResult> {
         self.inner.preflight(target)
     }
     fn observe(&self, request: CaptureRequest) -> BoxFuture<'_, Result<Observation, DesktopError>> {
@@ -8229,7 +8229,7 @@ async fn focus_window_recaptures_when_focus_shifts_during_window_enumeration() {
 
 #[tokio::test(start_paused = true)]
 async fn slow_capture_and_card_presentation_leave_the_full_physical_review_window() {
-    use deskdive::overlay::{Overlay, OverlayError, PresentationSlot, Scene};
+    use freedive::overlay::{Overlay, OverlayError, PresentationSlot, Scene};
     struct SlowHud(Arc<Harness>);
     impl Overlay for SlowHud {
         fn presentation_slot(&self) -> &PresentationSlot {
@@ -8285,7 +8285,7 @@ async fn slow_capture_and_card_presentation_leave_the_full_physical_review_windo
 
 mod m1 {
     use super::*;
-    use deskdive::{
+    use freedive::{
         config::{ExternalSurfaceSettings, SurfaceSource},
         desktop::{CheckResult, ObservationRef, TargetBinding},
         host::{
@@ -8556,7 +8556,7 @@ mod m1 {
             assert_eq!(paused.pause_cause, Some(PauseCause::PhysicalTakeover));
             assert_eq!(paused.grant_owner, None);
             assert!(paused.execution_epoch > review.execution_epoch);
-            assert!(deskdive::overlay::Overlay::active_trusted(io.as_ref()).is_some());
+            assert!(freedive::overlay::Overlay::active_trusted(io.as_ref()).is_some());
             io.resume_capture.notify_one();
             let (settled_review, outcome) = timeout(Duration::from_secs(1), outcomes.recv())
                 .await
@@ -9061,7 +9061,7 @@ mod m1 {
 
     #[tokio::test]
     async fn correlated_block_settles_landed_steps_before_no_progress_pause() {
-        use deskdive::host::SubmissionOutcome;
+        use freedive::host::SubmissionOutcome;
 
         let io = Arc::new(Harness::default());
         let c = io
@@ -9178,7 +9178,7 @@ mod m1 {
             matches!(c.request(req).await.unwrap(),ExternalReply::Result(state) if state==result)
         );
         assert!(matches!(result, RequestState::Submitted(reply)
-            if matches!(reply.outcome,deskdive::host::SubmissionOutcome::Applied{..})));
+            if matches!(reply.outcome,freedive::host::SubmissionOutcome::Applied{..})));
         assert_eq!(d.sent.lock().unwrap().len(), 1);
         assert_eq!(c.status().await.unwrap().grant_owner, None);
         let events = facts(&c).await;
@@ -9497,7 +9497,7 @@ mod m1 {
         .unwrap();
         assert!(
             matches!(result,ExternalReply::Result(RequestState::Submitted(reply))
-            if matches!(reply.outcome,deskdive::host::SubmissionOutcome::Applied{..}))
+            if matches!(reply.outcome,freedive::host::SubmissionOutcome::Applied{..}))
         );
         assert_eq!(d.releases.load(Ordering::SeqCst), 3);
         assert!(!d.pressed.load(Ordering::SeqCst));
@@ -9537,7 +9537,7 @@ mod m1 {
     async fn policy_review_source_and_reason_reach_operator_status() {
         let io = Arc::new(Harness::default());
         let mut cfg = settings();
-        cfg.policy.external = Some(deskdive::config::ExternalPolicy {
+        cfg.policy.external = Some(freedive::config::ExternalPolicy {
             program: "/bin/sh".into(),
             args: vec![
                 "-c".into(),
@@ -9555,7 +9555,7 @@ mod m1 {
         );
         assert_eq!(
             supervision.messages().next(),
-            Some(deskdive::i18n::MsgKey::PolicyReviewEvaluatorRequested)
+            Some(freedive::i18n::MsgKey::PolicyReviewEvaluatorRequested)
         );
     }
 
@@ -9588,7 +9588,7 @@ mod m1 {
         assert!(io.applied.lock().unwrap().is_empty());
         let io = Arc::new(Harness::default());
         let c = io
-            .start_with_overlay(settings(), Arc::new(deskdive::overlay::NoopOverlay::new()))
+            .start_with_overlay(settings(), Arc::new(freedive::overlay::NoopOverlay::new()))
             .await;
         let failure = submit(&c, delete()).await.unwrap().wire_payload();
         assert_eq!(failure["code"], "confirmation_unavailable");
@@ -9773,7 +9773,7 @@ mod m1 {
 
     #[tokio::test(start_paused = true)]
     async fn physical_f8_overrides_hint_and_clears_once_without_revival() {
-        use deskdive::{
+        use freedive::{
             host::{CompanionSignal, PointerHint},
             models::{
                 ConnectionId,
@@ -9811,7 +9811,7 @@ mod m1 {
         .unwrap();
         tx.unbounded_send(BrainEvent::FrameDelivery {
             epoch,
-            delivery: deskdive::frame::FrameDelivery::Sent(frame.observation_id),
+            delivery: freedive::frame::FrameDelivery::Sent(frame.observation_id),
         })
         .unwrap();
         let mut receiver = c.events().await.unwrap();

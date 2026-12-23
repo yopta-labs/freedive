@@ -436,8 +436,8 @@ mod tests {
         };
 
         let pid = std::process::id();
-        let own_title = format!("* DeskDiveFocusEnumTest-{pid}");
-        let pill_title = format!("DeskDiveFocusPillTest-{pid}");
+        let own_title = format!("* FreeDiveFocusEnumTest-{pid}");
+        let pill_title = format!("FreeDiveFocusPillTest-{pid}");
         let own = create_window(&own_title);
         let untitled = create_window("");
         let second = create_window(&own_title);

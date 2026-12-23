@@ -57,8 +57,12 @@ impl FramePacer {
 
     /// Idle recipients need no timer. Round up to respect the negotiated cap.
     pub fn due_at(&self, now: Instant) -> Option<Instant> {
-        self.pending?;
-        let period = Duration::from_nanos(1_000_000_000u64.div_ceil(self.fps.into()));
+        // A post-action frame has a deadline. Keep background backoff for subsequent requests.
+        let fps = match self.pending? {
+            CapturePriority::VerificationOrContinuation => self.limit,
+            _ => self.fps,
+        };
+        let period = Duration::from_nanos(1_000_000_000u64.div_ceil(fps.into()));
         Some(self.last.map_or(now, |last| last + period))
     }
 
@@ -112,6 +116,52 @@ mod tests {
         recipients[0].cancel();
         assert_eq!(recipients[0].due_at(now), None);
         assert_eq!(FramePacer::next_capture(&mut recipients, now), None);
+    }
+
+    #[test]
+    fn continuation_uses_negotiated_cap_without_resetting_backoff() {
+        let now = Instant::now();
+        for (fps, nanos) in [
+            (1, 1_000_000_000),
+            (5, 200_000_000),
+            (15, 66_666_667),
+            (30, 33_333_334),
+        ] {
+            let mut recipients = [FramePacer::new(fps)];
+            recipients[0].request(Inference);
+            assert_eq!(
+                FramePacer::next_capture(&mut recipients, now),
+                Some((0, Inference))
+            );
+            for sequence in 1..=5 {
+                recipients[0].feedback(FrameAck::Skipped(FrameSequence {
+                    stream_generation: 1,
+                    sequence,
+                }));
+            }
+            recipients[0].request(Inference);
+            assert_eq!(
+                recipients[0].due_at(now),
+                Some(now + Duration::from_secs(1))
+            );
+            recipients[0].request(VerificationOrContinuation);
+            recipients[0].request(Inference);
+            let due = now + Duration::from_nanos(nanos);
+            assert_eq!(recipients[0].due_at(now), Some(due));
+            assert_eq!(
+                FramePacer::next_capture(&mut recipients, due - Duration::from_nanos(1)),
+                None
+            );
+            assert_eq!(
+                FramePacer::next_capture(&mut recipients, due),
+                Some((0, VerificationOrContinuation))
+            );
+            recipients[0].request(Inference);
+            assert_eq!(
+                recipients[0].due_at(due),
+                Some(due + Duration::from_secs(1))
+            );
+        }
     }
 
     #[test]

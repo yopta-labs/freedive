@@ -341,13 +341,26 @@ impl FrameGate {
         // the width bound below returns.
         let mut columns = [(0u32, 0u32); CARET_MAX_WIDTH as usize];
         let mut column_count = 0;
+        let stride = before.frame.width() as usize * 4;
         for row in 0..h {
-            for col in 0..w {
-                let a = before.frame.get_pixel(x + col, y + row);
-                let b = after.frame.get_pixel(x + col, y + row);
+            let start = (y + row) as usize * stride + x as usize * 4;
+            let end = start + w as usize * 4;
+            let prev = &before.frame.as_raw()[start..end];
+            let next = &after.frame.as_raw()[start..end];
+            if prev == next {
+                continue;
+            }
+            for (col, (a, b)) in prev
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(next.as_chunks::<4>().0)
+                .enumerate()
+            {
                 if (0..3).all(|i| a[i].abs_diff(b[i]) <= 3) {
                     continue;
                 }
+                let col = col as u32;
                 changed += 1;
                 left = left.min(col);
                 right = right.max(col + 1);
@@ -458,6 +471,16 @@ mod tests {
         let before = observation(1, &[]);
         let after = observation(2, &[]);
         assert_eq!(compare(&before, &after), RoiComparison::Unchanged);
+    }
+
+    #[test]
+    fn row_comparison_respects_crop_edges_alpha_and_rgb_noise() {
+        let before = observation(1, &[]);
+        let mut after = observation(2, &[(9, 10, 1, 120), (170, 10, 1, 120)]);
+        Arc::make_mut(&mut after.frame).put_pixel(169, 129, Rgba([3, 3, 3, 255]));
+        assert_eq!(compare(&before, &after), RoiComparison::Unchanged);
+        Arc::make_mut(&mut after.frame).put_pixel(169, 129, Rgba([3, 3, 4, 255]));
+        assert_eq!(compare(&before, &after), RoiComparison::MeaningfulChange);
     }
 
     #[test]

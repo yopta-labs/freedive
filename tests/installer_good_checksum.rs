@@ -11,11 +11,11 @@ use tokio::{
 };
 
 fn release(home: &Path, asset: &str, payload: &[u8]) -> (Vec<u8>, String) {
-    fs::write(home.join("deskdive"), payload).unwrap();
+    fs::write(home.join("freedive"), payload).unwrap();
     let tar = Command::new("tar")
         .current_dir(home)
         .env_clear()
-        .args(["-czf", asset, "deskdive"])
+        .args(["-czf", asset, "freedive"])
         .output()
         .unwrap();
     assert!(tar.status.success(), "{tar:?}");
@@ -47,9 +47,9 @@ async fn install(home: &Path, asset: &str, payload: &[u8]) {
         .env_clear()
         .env("HOME", home)
         .env("PATH", "/usr/bin:/bin")
-        .env("DESKDIVE_INSTALL_DIR", home.join("bin"))
-        .env("DESKDIVE_BASE_URL", base)
-        .env("DESKDIVE_NO_BUILD", "1")
+        .env("FREEDIVE_INSTALL_DIR", home.join("bin"))
+        .env("FREEDIVE_BASE_URL", base)
+        .env("FREEDIVE_NO_BUILD", "1")
         .kill_on_drop(true)
         .output();
     tokio::pin!(installer);
@@ -79,7 +79,7 @@ async fn install(home: &Path, asset: &str, payload: &[u8]) {
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert!(String::from_utf8_lossy(&output.stdout).contains(&format!("SHA256 verified: {asset}")));
     let bin = home.join("bin");
-    let installed = bin.join("deskdive");
+    let installed = bin.join("freedive");
     assert_eq!(fs::read(&installed).unwrap(), payload);
     let mode = fs::metadata(&installed).unwrap().permissions().mode();
     assert_eq!(mode & 0o7777, 0o755);
@@ -95,7 +95,7 @@ async fn matching_checksum_installs_and_replaces_the_executable() {
     } else {
         "apple-darwin"
     };
-    let asset = format!("deskdive-{ARCH}-{platform}.tar.gz");
+    let asset = format!("freedive-{ARCH}-{platform}.tar.gz");
     let first = b"#!/bin/sh\necho first\n";
     let updated = b"#!/bin/sh\necho updated\n";
     let limit = Duration::from_secs(30);
@@ -103,7 +103,7 @@ async fn matching_checksum_installs_and_replaces_the_executable() {
 
     // A hard link retains the first version only if the installer replaces the file.
     let original = home.join("original");
-    fs::hard_link(home.join("bin/deskdive"), &original).unwrap();
+    fs::hard_link(home.join("bin/freedive"), &original).unwrap();
     timeout(limit, install(home, &asset, updated))
         .await
         .unwrap();

@@ -139,7 +139,7 @@ pub(in crate::models) fn declarations(motor: super::MotorMode) -> Vec<Value> {
         ),
         function(
             "stop",
-            "Shut down and exit the DeskDive assistant session immediately. Never call stop to complete a normal user request; finish by responding to the user with no tool calls instead.",
+            "Shut down and exit the FreeDive assistant session immediately. Never call stop to complete a normal user request; finish by responding to the user with no tool calls instead.",
             json!({}),
             &[],
         ),

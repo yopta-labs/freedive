@@ -108,7 +108,7 @@ pub fn for_recording(include_hud: bool) -> Result<Option<Arc<HudSnapshot>>, Reco
     match hud.exclusion {
         Some(Exclusion::Mixed) => Err(RecordingError::new(
             RecordingErrorCode::CleanUnsupported,
-            "Windows cannot verify capture exclusion for every DeskDive window",
+            "Windows cannot verify capture exclusion for every FreeDive window",
         )),
         Some(Exclusion::All | Exclusion::TrustedOnly) if include_hud => Ok(hud.snapshot.clone()),
         _ if !include_hud

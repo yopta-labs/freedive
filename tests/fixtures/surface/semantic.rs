@@ -1,6 +1,6 @@
 //! Independent semantic and input lanes for the offline native cases.
 use crate::support::Harness;
-use deskdive::{
+use freedive::{
     control::EntryEvidenceRef,
     desktop::{
         Capabilities, CaptureRequest, CheckResult, DesktopBackend, DesktopError, EntryEvidence,
@@ -22,7 +22,7 @@ use tokio_util::sync::CancellationToken;
 
 #[derive(Default)]
 pub struct Provider {
-    pub snapshot_worker: Option<deskdive::subprocess::HelperConfig>,
+    pub snapshot_worker: Option<freedive::subprocess::HelperConfig>,
     /// 0 = permanent hang, 1 = crash, 2 = snapshot with hostile protected subtree.
     pub snapshot_mode: AtomicU8,
     pub snapshots: AtomicUsize,
@@ -43,7 +43,7 @@ impl SemanticProvider for Provider {
             self.snapshots.fetch_add(1, Ordering::SeqCst);
             self.entered.notify_one();
             if let Some(config) = &self.snapshot_worker {
-                use deskdive::subprocess::{OsSupervisor, Supervisor};
+                use freedive::subprocess::{OsSupervisor, Supervisor};
                 let helper = OsSupervisor
                     .spawn(config.clone(), Default::default())
                     .await

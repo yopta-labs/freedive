@@ -209,7 +209,7 @@ async fn authorize(store: &token::TokenStore<'_>) -> Result<Grant, DesktopError>
     let closed = signals(&bus, SESSION, "Closed")
         .await
         .map_err(unavailable)?;
-    let token = || Variant::from(format!("deskdive_{}", uuid::Uuid::new_v4().simple()));
+    let token = || Variant::from(format!("freedive_{}", uuid::Uuid::new_v4().simple()));
     let options = HashMap::from([("handle_token", token()), ("session_handle_token", token())]);
     let mut created = request(&bus, &mut responses, "CreateSession", &options).await?;
     // The portal returns a string here, but subsequent calls require 'o'.
@@ -486,7 +486,7 @@ impl Session {
         let cancel = stop.clone();
         let (ready, started) = mpsc::sync_channel(1);
         let worker = std::thread::Builder::new()
-            .name("deskdive-screencast".into())
+            .name("freedive-screencast".into())
             .spawn(move || {
                 let result = capture_runtime()
                     .and_then(|rt| rt.block_on(run(&shared, &cancel, &ready, restore_token)));
@@ -666,7 +666,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         use std::sync::atomic::{AtomicBool, Ordering};
         use tokio::io::AsyncWriteExt;
-        const CHILD: &str = "DESKDIVE_TEST_PRIVATE_PORTAL";
+        const CHILD: &str = "FREEDIVE_TEST_PRIVATE_PORTAL";
         if std::env::var_os(CHILD).is_none() {
             let dir = tempfile::tempdir().unwrap();
             for (name, script) in [

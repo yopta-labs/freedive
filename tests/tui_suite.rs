@@ -1,5 +1,5 @@
 use crossterm::event::KeyCode::{self, Backspace, Char, Down, End, Enter, Esc, Home, Up};
-use deskdive::{
+use freedive::{
     config::{AppConfig, EnvFileStore, PROVIDER_KINDS, QwenRegion, RoleRoute},
     control::{
         ActionPacing, ControlStatus, ExecutionMode, PauseCause, ReviewRejection, SessionState,
@@ -38,7 +38,7 @@ fn screen(term: &Terminal<TestBackend>) -> String {
 async fn probe_draws_then_clears() {
     let desktop = FakeDesktop::new();
     let overlay = FakeOverlay::new();
-    let check = deskdive::cli::dispatch_self_check(&desktop, &overlay);
+    let check = freedive::cli::dispatch_self_check(&desktop, &overlay);
     let inspect = async {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         let s = overlay.scene().unwrap();
@@ -60,7 +60,7 @@ async fn probe_draws_then_clears() {
 async fn native_display_check() {
     if std::env::var_os("DISPLAY").is_some() && std::env::var_os("WAYLAND_DISPLAY").is_none() {
         let result =
-            deskdive::diagnostics::run_local_self_check(&AppConfig::default(), Default::default())
+            freedive::diagnostics::run_local_self_check(&AppConfig::default(), Default::default())
                 .await
                 .unwrap();
         assert!(result.captured && result.hud_visible);
@@ -345,21 +345,21 @@ fn terminal_matrix() {
 #[test]
 fn hud_monitor_config_and_cli_override_are_independent_of_capture() {
     use clap::Parser;
-    use deskdive::{cli::Cli, control::ControlConfig};
+    use freedive::{cli::Cli, control::ControlConfig};
 
     let (_dir, path, _) =
         fixture("[control]\nmonitor_id='capture'\n[ui]\nhud_monitor='operator'\n");
     let app = AppConfig::from_file(&path).unwrap();
     assert_eq!(app.control.monitor_id.as_deref(), Some("capture"));
     assert_eq!(app.ui.hud_monitor.as_deref(), Some("operator"));
-    let cli = Cli::try_parse_from(["deskdive", "--hud", "auto", "mcp"]).unwrap();
+    let cli = Cli::try_parse_from(["freedive", "--hud", "auto", "mcp"]).unwrap();
     assert_eq!(cli.hud.as_deref(), Some("auto"));
     assert_eq!(
         cli.hud_options(&app).monitor_id.as_deref(),
         Some("operator")
     );
     let override_cli = Cli::try_parse_from([
-        "deskdive",
+        "freedive",
         "mcp",
         "--hud-monitor",
         "secondary",
@@ -387,15 +387,15 @@ fn hud_monitor_config_and_cli_override_are_independent_of_capture() {
         Some("secondary")
     );
     assert!(ControlConfig::from(&fallback).capture.monitor_id.is_none());
-    assert!(Cli::try_parse_from(["deskdive", "--hud-monitor=", "mcp"]).is_err());
-    assert!(Cli::try_parse_from(["deskdive", "--hud", "always", "mcp"]).is_err());
+    assert!(Cli::try_parse_from(["freedive", "--hud-monitor=", "mcp"]).is_err());
+    assert!(Cli::try_parse_from(["freedive", "--hud", "always", "mcp"]).is_err());
     assert!(AppConfig::from_toml_str("version=1\n[ui]\nhud_monitor=' '").is_err());
 }
 
 #[test]
 fn live_supervision_discloses_hud_availability_and_acknowledged_frame_sharing_in_all_locales() {
     use MsgKey::*;
-    use deskdive::{
+    use freedive::{
         control::{
             HoldState, PolicyRestriction, SupervisionStatus, SurfaceKind,
             policy::{ReviewReason, ReviewSource},
@@ -518,7 +518,7 @@ fn live_supervision_discloses_hud_availability_and_acknowledged_frame_sharing_in
 #[test]
 fn german_models_keeps_the_api_key_status_inline_in_wide_panes() {
     let (_dir, _path, mut app) = fixture(
-        "[providers.shared]\nkind='openai-compat'\nendpoint='http://127.0.0.1:18999/v1'\napi_key_env='DESKDIVE_TUI_SUITE_MISSING'\n",
+        "[providers.shared]\nkind='openai-compat'\nendpoint='http://127.0.0.1:18999/v1'\napi_key_env='FREEDIVE_TUI_SUITE_MISSING'\n",
     );
     app.settings.locale = Locale::De;
     app.tab = Tab::Models;
@@ -645,7 +645,7 @@ fn a_stopped_session_offers_resume_instead_of_pause() {
 #[test]
 fn still_notices_are_passive_localized_and_end_with_the_snapshot() {
     use MsgKey::*;
-    use deskdive::control::StillExportNotice as Notice;
+    use freedive::control::StillExportNotice as Notice;
     let (_dir, _path, mut app) = fixture("[screenshots]\ndir='private-stills'\n");
     connected(&mut app, uuid::Uuid::new_v4(), 1, Locale::De);
     let mut data = app.status.clone().unwrap();
@@ -700,7 +700,7 @@ fn still_notices_are_passive_localized_and_end_with_the_snapshot() {
 
 #[test]
 fn watcher_is_passive_and_localized_in_live() {
-    use deskdive::daemon::WatchState;
+    use freedive::daemon::WatchState;
     let (_dir, _path, mut app) = fixture("");
     connected(&mut app, uuid::Uuid::new_v4(), 1, Locale::Ru);
     let ru = I18nCatalog::new(Locale::Ru);
@@ -734,7 +734,7 @@ fn watcher_is_passive_and_localized_in_live() {
 
 #[test]
 fn live_and_models_share_one_progress_line_and_a_job_scoped_steer_editor() {
-    use deskdive::daemon::{
+    use freedive::daemon::{
         JobRef, SteerDelivery, SteerReceipt, UplinkCapabilities, UplinkInfo, UplinkProgressEntry,
         UplinkProgressPage,
     };
@@ -748,7 +748,7 @@ fn live_and_models_share_one_progress_line_and_a_job_scoped_steer_editor() {
     let list = |job| {
         IpcResponse::Uplinks(vec![UplinkInfo {
             name: "codex".into(),
-            kind: deskdive::config::UplinkKind::Acp,
+            kind: freedive::config::UplinkKind::Acp,
             active_job: Some(job),
             permission_pending: false,
             capabilities: UplinkCapabilities {
@@ -1104,7 +1104,7 @@ fn wizard_presets_and_custom_round_trip_without_secrets() {
         }
         assert_eq!(w.step, Step::Mode, "{preset:?} {:?}", w.notice);
         assert_eq!(w.mode, ExecutionMode::Standard);
-        w.handle(Char('c'));
+        assert_eq!(w.pacing, ActionPacing::Fast);
         w.handle(Char('c'));
         assert_eq!(w.handle(Enter), WizardAction::Save);
         let cfg = w.save(&path, &env).unwrap();
