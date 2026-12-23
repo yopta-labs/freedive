@@ -9,7 +9,14 @@ https://github.com/lymvista/DeskDive
 The original source history and MIT OR Apache-2.0 licensing are retained.
 FreeDive changes include desktop pacing and frame processing, native
 helper launching, isolated configuration, Freehand integration, measurement
-tools and macOS packaging. Original credits follow.
+tools and macOS packaging. The original site's web fonts are not bundled.
+
+fast_image_resize 6.2.0
+Copyright (c) 2021 Kirill Kuzminykh
+https://github.com/cykooz/fast_image_resize
+Screen downsampling. See THIRD_PARTY_LICENSES/fast_image_resize-MIT.txt.
+
+Original credits follow.
 
 DeskDive
 

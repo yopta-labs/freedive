@@ -38,6 +38,7 @@ minimum=$(plutil -extract LSMinimumSystemVersion raw "$info")
 identifier=$(plutil -extract CFBundleIdentifier raw "$info")
 install -m 755 "$binary" "$bin/freedive"
 install -m 644 "$root/LICENSE-MIT" "$root/LICENSE-APACHE" "$root/NOTICE" "$resources/"
+cp -R "$root/THIRD_PARTY_LICENSES" "$resources/"
 xcrun --sdk macosx clang -O2 -arch arm64 -mmacosx-version-min="$minimum" -fobjc-arc -fblocks \
     -framework Foundation -framework AppKit "$mac/Launcher.m" -o "$bin/FreeDiveLauncher"
 xcrun --sdk macosx swiftc "$mac/Icon.swift" -o "$stage/icon"
@@ -54,7 +55,7 @@ hdiutil verify -quiet "$stage/$dmg"
 
 (
     cd "$stage"
-    COPYFILE_DISABLE=1 tar -czf "$archive" -C "$bin" freedive -C "$resources" LICENSE-MIT LICENSE-APACHE NOTICE
+    COPYFILE_DISABLE=1 tar -czf "$archive" -C "$bin" freedive -C "$resources" LICENSE-MIT LICENSE-APACHE NOTICE THIRD_PARTY_LICENSES
     shasum -a 256 "$dmg" "$archive" > SHA256SUMS
     shasum -a 256 -c SHA256SUMS
     mv -f "$dmg" "$archive" SHA256SUMS "$output/"
