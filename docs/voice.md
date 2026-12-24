@@ -33,12 +33,26 @@
 
 ## Модели и ответы
 
+Если важна скорость, попробуйте **GPT-6 Luna Priority**. Для экономии начните с **Qwen4 35B** или **GPT-6 Luna**. Сравните их на одной и той же команде в упражнении. При работе с похожими номерами или изменении важных данных выберите **С подтверждением**. Перед нажатием сверяйте номер и действие в целевом окне. Даже при точном распознавании речи модель может нажать соседнюю строку.
+
+Варианты [Priority](https://routerai.ru/docs/guides/overview/service-tiers.md) запрашивают приоритет для управления экраном. Такой тариф стоит дороже. Время ответа зависит от нагрузки и доступности приоритета. Речь распознаётся по обычному тарифу. При остановке FreeDive выбирает обычный вариант той же модели. При следующем открытии окна Priority нужно выбрать заново.
+
+С одним ключом RouterAI можно менять модели и сравнивать расходы. Рядом с названием модели появляется сумма за сеанс в рублях. Она обновляется по мере поступления отчётов. FreeDive складывает полученные [отчёты RouterAI](https://routerai.ru/pages/stoimost-agentnoy-sessii-flash-vs-sonnet) по управлению и распознаванию речи. Запросы без поля `usage.cost` не входят в сумму. Если отчётов ещё нет, сумма скрыта. Итог после **Стоп** остаётся в истории окна до следующего сеанса или закрытия окна.
+
+Счётчик помогает сравнивать модели. Установленный лимит в долларах продолжает действовать отдельно. Если тариф неизвестен, запуск с таким лимитом блокируется.
+
 | Выбор в окне | Что происходит с речью | Как приходит ответ |
 | --- | --- | --- |
 | RouterAI · [GPT-6.1 Terra](https://routerai.ru/models/openai/gpt-6.1-terra) | GPT-4o mini Transcribe через RouterAI, русский язык | Текст и действия |
 | RouterAI · [GPT-6.2 Sol](https://routerai.ru/models/openai/gpt-6.2-sol) | То же распознавание и тот же ключ RouterAI | Текст и действия |
 | RouterAI · [GPT-5.6 Luna](https://routerai.ru/models/openai/gpt-5.6-luna) | То же распознавание и тот же ключ RouterAI | Текст и действия. Для сложных рисунков лучше выбрать Terra |
-| RouterAI · [Terra Priority](https://routerai.ru/docs/guides/overview/service-tiers.md) | Распознавание по обычному тарифу | Приоритет для запросов к Terra. Стоит дороже, выбирается на один сеанс |
+| RouterAI · [GPT-6 Luna](https://routerai.ru/models/openai/gpt-6-luna) | GPT-4o mini Transcribe | Текст и действия |
+| RouterAI · [Claude Haiku 5.5](https://routerai.ru/models/anthropic/claude-haiku-5.5) | GPT-4o mini Transcribe | Текст и действия |
+| RouterAI · [Gemini 3.8 Flash](https://routerai.ru/models/google/gemini-3.8-flash) | GPT-4o mini Transcribe | Текст и действия |
+| RouterAI · [Gemini 4 Hydrogen](https://routerai.ru/models/google/gemini-4-hydrogen) | GPT-4o mini Transcribe | Текст и действия |
+| RouterAI · [DeepSeek 4.1 Flash](https://routerai.ru/models/deepseek/deepseek-v4.1-flash-1214) | GPT-4o mini Transcribe | Текст и действия |
+| RouterAI · [Qwen4 35B](https://routerai.ru/models/qwen/qwen4-35b-a3b) | GPT-4o mini Transcribe | Текст и действия |
+| RouterAI · Terra Priority, GPT-6 Luna Priority, GPT-5.6 Luna Priority | GPT-4o mini Transcribe | Приоритет для выбранной модели на один сеанс |
 | OpenAI · [GPT-6.1 Terra](https://developers.openai.com/api/docs/models/gpt-6.1-terra) | [GPT-4o mini Transcribe](https://developers.openai.com/api/docs/models/gpt-4o-mini-transcribe) распознаёт русскую речь. Один [ключ OpenAI](https://platform.openai.com/api-keys) для обеих моделей | Текст в окне и действия на рабочем столе |
 | [GPT-Realtime-2.1](https://developers.openai.com/api/docs/models/gpt-realtime-2.1) | Модель OpenAI получает аудио напрямую | Звук и действия. Текст зависит от событий модели |
 | Gemini 4 Live | Google получает аудио напрямую. Нужен [ключ Google AI Studio](https://aistudio.google.com/apikey) | Звук и действия. Текст зависит от событий модели |

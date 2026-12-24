@@ -797,11 +797,6 @@ impl Owner {
                         acted: self.command_acted,
                         answered: !t.answer.trim().is_empty(),
                         failure: self.report.failure,
-                        reported_router_microrub: self
-                            .runtime
-                            .session_meter
-                            .as_ref()
-                            .and_then(|meter| meter.reported_router_microrub()),
                     }));
             }
             if !matches!(
@@ -836,9 +831,12 @@ impl Owner {
         if (turn.is_some() || has_usage)
             && let Some((sink, provider, model)) = self.runtime.telemetry.clone()
         {
-            let timestamp_ms = std::time::SystemTime::now()
+            let wall_ms = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_millis() as u64);
+            // Replay identifies a turn by (session_id, timestamp_ms), even for sub-ms turns.
+            let timestamp_ms = wall_ms.max(self.last_telemetry_ms.saturating_add(1));
+            self.last_telemetry_ms = timestamp_ms;
             let session_id =
                 Uuid::parse_str(&self.status.session_id).expect("owner-generated session UUID");
             let turn_id = self.turn_id;

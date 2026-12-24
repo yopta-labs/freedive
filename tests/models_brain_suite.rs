@@ -3314,6 +3314,80 @@ async fn only_the_requested_success_kind_can_finish_a_single_action() {
 }
 
 #[tokio::test]
+async fn desktop_chat_distinguishes_inspection_from_a_completed_change() {
+    let listener = bind().await;
+    let mut profile = profile(&listener, "openai-compat");
+    profile.model = Some("openai/gpt-6.2-sol".into());
+    let model = brain::build(&profile, None).unwrap();
+    let server = tokio::spawn(async move {
+        Request::read(&listener)
+            .await
+            .chat(&[chat_tool("look", "inspect", "{}")], "tool_calls")
+            .await;
+        let next = Request::read(&listener).await;
+        let body = next.json();
+        let messages = body["messages"].as_array().unwrap();
+        let tool = messages
+            .iter()
+            .find(|m| m["tool_call_id"] == "look")
+            .unwrap();
+        let payload: Value = serde_json::from_str(tool["content"].as_str().unwrap()).unwrap();
+        assert_eq!(payload["status"], "observed");
+        assert!(payload["guidance"].as_str().unwrap().contains("read-only"));
+        next.chat(&[json!({"content":"pending"})], "stop").await;
+    });
+    let events = run(
+        &*model,
+        vec![
+            frame(1, 64, 64),
+            BrainInput::Text("check".into()),
+            frame(42, 64, 64),
+            feedback("look", executed()),
+        ],
+    )
+    .await;
+    assert_eq!(events.last(), Some(&BrainEvent::Finished));
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn desktop_chat_rejects_multiple_actions_against_one_screenshot() {
+    let listener = bind().await;
+    let mut profile = profile(&listener, "openai-compat");
+    profile.model = Some("openai/gpt-6-luna".into());
+    let model = brain::build(&profile, None).unwrap();
+    let server = tokio::spawn(async move {
+        let click = |id| chat_tool(id, "click", r#"{"target":{"point":{"x":0.2,"y":0.4}}}"#);
+        Request::read(&listener)
+            .await
+            .chat(&[click("one"), click("two")], "tool_calls")
+            .await;
+        let retry = Request::read(&listener).await;
+        let body = retry.json();
+        let messages = body["messages"].as_array().unwrap();
+        for id in ["one", "two"] {
+            let tool = messages.iter().find(|m| m["tool_call_id"] == id).unwrap();
+            let payload: Value = serde_json::from_str(tool["content"].as_str().unwrap()).unwrap();
+            assert_eq!(payload["code"], "MULTIPLE_CALLS");
+            assert_eq!(payload["executed"], false);
+        }
+        retry.chat(&[json!({"content":"stopped"})], "stop").await;
+    });
+    let events = run(
+        &*model,
+        vec![frame(1, 64, 64), BrainInput::Text("save".into())],
+    )
+    .await;
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, BrainEvent::Update { .. }))
+    );
+    assert_eq!(events.last(), Some(&BrainEvent::Finished));
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn desktop_chat_stops_a_second_click_on_a_disappearing_control() {
     use freedive::{control::Evidence, models::Verdict};
 
@@ -3322,16 +3396,16 @@ async fn desktop_chat_stops_a_second_click_on_a_disappearing_control() {
     profile.model = Some("openai/gpt-6-luna".into());
     let model = brain::build(&profile, None).unwrap();
     let server = tokio::spawn(async move {
-        let click = |id, x| {
+        let click = |id, x, count| {
             chat_tool(
                 id,
                 "click",
-                &json!({"target":{"point":{"x":x,"y":0.73}}}).to_string(),
+                &json!({"target":{"point":{"x":x,"y":0.73}},"count":count}).to_string(),
             )
         };
         Request::read(&listener)
             .await
-            .chat(&[click("save", 0.713)], "tool_calls")
+            .chat(&[click("save", 0.713, 1)], "tool_calls")
             .await;
         let after_click = Request::read(&listener).await;
         let body = after_click.json();
@@ -3350,7 +3424,7 @@ async fn desktop_chat_stops_a_second_click_on_a_disappearing_control() {
                 .contains("remaining steps")
         );
         after_click
-            .chat(&[click("repeat", 0.714)], "tool_calls")
+            .chat(&[click("repeat", 0.714, 2)], "tool_calls")
             .await;
         let next = Request::read(&listener).await;
         let body = next.json();
@@ -3366,7 +3440,7 @@ async fn desktop_chat_stops_a_second_click_on_a_disappearing_control() {
             body.to_string().matches("data:image/jpeg;base64,").count(),
             1
         );
-        next.chat(&[click("next", 0.34)], "tool_calls").await;
+        next.chat(&[click("next", 0.34, 1)], "tool_calls").await;
         let next = Request::read(&listener).await;
         next.chat(&[json!({"content":"checked"})], "stop").await;
     });
@@ -4608,6 +4682,19 @@ async fn chat_rate_limit_after_work_never_resends_the_frame() {
         (
             "same event",
             vec![json!({"error":limited,"usage":usage})],
+            (12, 5),
+        ),
+        (
+            "usage inside the error",
+            vec![json!({"error":{"code":429,"message":"private","usage":usage}})],
+            (12, 5),
+        ),
+        (
+            "cost inside the error after token counts",
+            vec![
+                json!({"choices":[],"usage":usage}),
+                json!({"error":{"code":429,"usage":{"cost":"0.03"}}}),
+            ],
             (12, 5),
         ),
         (

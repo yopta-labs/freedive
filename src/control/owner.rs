@@ -143,6 +143,7 @@ pub(super) struct Owner {
     verify_budget: work::VerifyBudget,
     decider_calls_saved: u64,
     bytes_avoided: u64,
+    last_telemetry_ms: u64,
     block: Option<block::BlockRun>,
     repeats: gate::RepeatGuard,
     pending: Option<Pending>,
@@ -214,6 +215,18 @@ impl Owner {
         runtime: ControlRuntime,
     ) -> Self {
         let events = broadcast::channel(256).0;
+        if runtime.local_voice_events
+            && let Some(meter) = &runtime.session_meter
+        {
+            let events = events.downgrade();
+            meter.set_router_spend_sink(move |reported_router_microrub| {
+                if let Some(events) = events.upgrade() {
+                    let _ = events.send(SessionEvent::Voice(VoiceProgress::Spend {
+                        reported_router_microrub,
+                    }));
+                }
+            });
+        }
         // A bound session meter checks each route at dispatch, including its FreeLocal exemption.
         let brain_limit = config
             .max_session_micro_usd
@@ -336,6 +349,7 @@ impl Owner {
             verify_budget: work::VerifyBudget::default(),
             decider_calls_saved: 0,
             bytes_avoided: 0,
+            last_telemetry_ms: 0,
             block: None,
             repeats: gate::RepeatGuard::default(),
             pending: None,

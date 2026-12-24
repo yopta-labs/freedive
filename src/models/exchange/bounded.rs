@@ -14,7 +14,7 @@ use tokio::time::{Instant, timeout_at};
 
 use super::{
     ExchangeContext, ExchangeSnapshot, LiveContext, ResponseBinding,
-    usage::{Billing, gemini_usage},
+    usage::{Billing, gemini_usage, router_cost_microrub},
 };
 use crate::{
     config::{EpochSnapshot, ProviderCacheConfig},
@@ -44,6 +44,31 @@ pub(in crate::models) enum Reports<'a> {
     Gateway(Option<&'a UsageMeter>),
 }
 
+fn usage_path(event: &Value) -> Option<&'static str> {
+    ["/usage", "/response/usage", "/error/usage"]
+        .into_iter()
+        .find(|&path| event.pointer(path).is_some_and(Value::is_object))
+}
+
+fn update_report(report: &mut Value, event: &mut Value) {
+    let Some(next) = usage_path(event).and_then(|path| event.pointer_mut(path)) else {
+        return;
+    };
+    // Сумма и итоговые счётчики токенов могут прийти в разных частях ответа.
+    let valid_cost = router_cost_microrub(next).is_some();
+    let Value::Object(mut fields) = next.take() else {
+        return;
+    };
+    if !valid_cost {
+        fields.remove("cost");
+    }
+    if let Some(current) = report.as_object_mut() {
+        current.extend(fields);
+    } else {
+        *report = Value::Object(fields);
+    }
+}
+
 impl Reports<'_> {
     fn account(&self, billing: &Billing, usage: &Value) {
         if let Self::Cumulative(Some(meter)) | Self::Gateway(Some(meter)) = self {
@@ -53,14 +78,7 @@ impl Reports<'_> {
     }
 
     fn account_error(&self, billing: &Billing, body: &Value) -> bool {
-        if let Some(report) = [
-            &body["usage"],
-            &body["response"]["usage"],
-            &body["error"]["usage"],
-        ]
-        .into_iter()
-        .find(|r| r.is_object())
-        {
+        if let Some(report) = usage_path(body).and_then(|path| body.pointer(path)) {
             self.account(billing, report);
             true
         } else {
@@ -196,10 +214,8 @@ impl<'a> BoundedWire<'a> {
         } else if event.pointer("/message/usage").is_some() || self.anthropic {
             self.anthropic = true;
             anthropic::read_usage(&mut self.report, &event);
-        } else if event["response"]["usage"].is_object() {
-            self.report = event["response"]["usage"].take();
-        } else if event["usage"].is_object() {
-            self.report = event["usage"].take();
+        } else {
+            update_report(&mut self.report, &mut event);
         }
         // Ошибка может прийти вместе с последним накопительным отчётом.
         Records::check_record(&event).map_err(|e| self.limit_retry(e))?;
@@ -560,16 +576,21 @@ impl Transcript {
         let [call] = self.pending.as_slice() else {
             return None;
         };
-        if call.name != "click"
-            || !cfg.desktop_chat()
+        let BrainInput::ToolResult { result, .. } = item else {
+            return None;
+        };
+        if !cfg.desktop_chat()
             || !matches!(
-                item,
-                BrainInput::ToolResult {
-                    result: ResultMsg::Verified(_)
+                (call.name.as_str(), result),
+                (
+                    "click",
+                    ResultMsg::Verified(_)
                         | ResultMsg::Executed { .. }
-                        | ResultMsg::AppliedUnverified { .. },
-                    ..
-                }
+                        | ResultMsg::AppliedUnverified { .. }
+                ) | (
+                    "action_block",
+                    ResultMsg::Block(crate::control::BlockOutcome::Completed { .. })
+                )
             )
         {
             return None;
@@ -606,6 +627,12 @@ impl Transcript {
         let mut payload = result.wire_payload();
         if desktop_chat {
             match result {
+                ResultMsg::Executed { .. } if next.name == "inspect" => {
+                    payload["status"] = json!("observed");
+                    payload["guidance"] = json!(
+                        "Inspection is read-only. Nothing was changed. Check the visible state and perform any remaining requested actions before reporting success."
+                    );
+                }
                 ResultMsg::Verified(Evidence {
                     verdict: Verdict::Confirmed { .. },
                     ..
@@ -613,7 +640,7 @@ impl Transcript {
                     payload["status"] = json!("step_confirmed");
                     if next.name == "click" && !finish {
                         payload["guidance"] = json!(
-                            "Only this click is confirmed. Compare the new screen with every part of the objective. Opening a form or record does not apply the requested changes. Complete any remaining steps before reporting success."
+                            "Only this click is confirmed. Opening a record does not change it. Check its identifier and each requested value on the new screen. Complete any remaining steps before saving or reporting success."
                         );
                     }
                 }
@@ -833,19 +860,30 @@ impl<C: Codec> Client<C> {
                 config.blocks,
                 config.still,
             ) {
-                Ok((updates, _))
-                    if last_click.as_ref().is_some_and(|last| {
+                Ok((updates, finish)) => {
+                    let (code, reason) = if C::CHAT
+                        && config.desktop_chat()
+                        && reply.calls.len() > 1
+                    {
+                        (
+                            "MULTIPLE_CALLS",
+                            "Nothing was executed. Send a single tool call, then inspect the updated screenshot.",
+                        )
+                    } else if last_click.as_ref().is_some_and(|last| {
                         updates
                             .iter()
-                            .any(|next| crate::control::same_desktop_action(last, next))
-                    }) =>
-                {
-                    recovery.retry(ModelError::Protocol(
-                        "Duplicate click after desktop input".into(),
-                    ))?;
+                            .any(|next| crate::control::repeats_click(last, next))
+                    }) {
+                        (
+                            "DUPLICATE_CLICK",
+                            "The previous click was already sent here. No new actions were executed. Check the latest screenshot. Do not repeat a submission. If a distinct second click is necessary, inspect the target first.",
+                        )
+                    } else {
+                        break (reply.calls, updates, finish, reply.text);
+                    };
+                    recovery.retry(ModelError::Protocol(code.into()))?;
                     let feedback = json!({
-                        "status":"skipped","code":"DUPLICATE_CLICK","executed":false,
-                        "reason":"The previous click was already sent here. No new actions were executed. Check the latest screenshot. Do not repeat a submission. If a distinct second click is necessary, inspect the target first."
+                        "status":"skipped","code":code,"executed":false,"reason":reason
                     });
                     let answers = reply
                         .calls
@@ -854,7 +892,6 @@ impl<C: Codec> Client<C> {
                         .collect();
                     turn.items.extend(self.codec.answers(answers));
                 }
-                Ok((updates, finish)) => break (reply.calls, updates, finish, reply.text),
                 Err(batch) => {
                     // A malformed export may contain a path. Never echo or persist
                     // its raw arguments in a correction request.
@@ -1073,6 +1110,29 @@ pub(in crate::models) mod tests {
     use futures::{TryStreamExt, stream};
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
     use tokio::net::TcpListener;
+
+    #[test]
+    fn router_usage_preserves_the_last_valid_cost_until_settlement() {
+        let mut report = Value::Null;
+        update_report(
+            &mut report,
+            &mut json!({"usage":{"cost":0.04,"prompt_tokens":12}}),
+        );
+        update_report(&mut report, &mut json!({"error":{"usage":{"cost":"0.03"}}}));
+        for mut event in [
+            json!({"usage":{"completion_tokens":5}}),
+            json!({"response":{"usage":{"cost":null}}}),
+            json!({"usage":{"cost":-1}}),
+            json!({"usage":{"cost":"NaN"}}),
+        ] {
+            update_report(&mut report, &mut event);
+            assert_eq!(router_cost_microrub(&report), Some(30_000));
+        }
+        assert_eq!(report["prompt_tokens"], 12);
+        assert_eq!(report["completion_tokens"], 5);
+        update_report(&mut report, &mut json!({"usage":{"cost":0}}));
+        assert_eq!(router_cost_microrub(&report), Some(0));
+    }
 
     fn context() -> Ctx {
         Ctx {

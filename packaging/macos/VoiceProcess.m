@@ -120,10 +120,12 @@ static NSDictionary *FDEnvironment(void) {
         else if ([type isEqual:@"outcome"]) {
             field = @"outcome";
             if (![event[@"acted"] isKindOfClass:NSNumber.class] || ![event[@"answered"] isKindOfClass:NSNumber.class]) return NO;
-            id cost = event[@"reported_router_microrub"];
-            if (cost && (![cost isKindOfClass:NSNumber.class] || [cost doubleValue] < 0)) return NO;
             id reason = event[@"failure"];
             if (reason && reason != NSNull.null && ![reason isKindOfClass:NSDictionary.class]) return NO;
+        } else if ([type isEqual:@"spend"]) {
+            id cost = event[@"reported_router_microrub"];
+            if (![cost isKindOfClass:NSNumber.class] || CFGetTypeID((__bridge CFTypeRef)cost) == CFBooleanGetTypeID() ||
+                [cost doubleValue] < 0 || ![cost isEqualToNumber:@([cost unsignedLongLongValue])]) return NO;
         } else if ([type isEqual:@"level"]) {
             id level = event[@"value"];
             if (![level isKindOfClass:NSNumber.class] || [level doubleValue] < 0 || [level doubleValue] > 100) return NO;

@@ -211,25 +211,61 @@ impl RepeatGuard {
     }
 }
 
-pub(crate) fn identical(a: &Update, b: &Update) -> bool {
+fn same_target(a: &Target, b: &Target) -> bool {
+    match (a, b) {
+        (Target::Point(a), Target::Point(b)) => {
+            (a.x - b.x).abs() <= REPEAT_CLICK_TOLERANCE
+                && (a.y - b.y).abs() <= REPEAT_CLICK_TOLERANCE
+        }
+        _ => a == b,
+    }
+}
+
+fn boundary_click(update: &Update, first: bool) -> Option<(&Target, MouseButton)> {
+    match update {
+        Update::Ready(Action::Click { target, button, .. }) => Some((target, *button)),
+        Update::Block(block) => {
+            let mut steps = block.steps().iter().filter(|step| {
+                !matches!(
+                    step,
+                    ActionBlockStep::Move { .. } | ActionBlockStep::Wait { .. }
+                )
+            });
+            let step = if first {
+                steps.next()
+            } else {
+                steps.next_back()
+            };
+            match step? {
+                ActionBlockStep::Click { target, button, .. } => Some((target, *button)),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn repeats_click(previous: &Update, next: &Update) -> bool {
+    match (boundary_click(previous, false), boundary_click(next, true)) {
+        (Some((a, button)), Some((b, other))) => button == other && same_target(a, b),
+        _ => false,
+    }
+}
+
+fn identical(a: &Update, b: &Update) -> bool {
     match (a, b) {
         (
             Update::Ready(Action::Click {
-                target: Target::Point(a),
+                target: a,
                 button: a_button,
                 count: a_count,
             }),
             Update::Ready(Action::Click {
-                target: Target::Point(b),
+                target: b,
                 button: b_button,
                 count: b_count,
             }),
-        ) => {
-            a_button == b_button
-                && a_count == b_count
-                && (a.x - b.x).abs() <= REPEAT_CLICK_TOLERANCE
-                && (a.y - b.y).abs() <= REPEAT_CLICK_TOLERANCE
-        }
+        ) => a_button == b_button && a_count == b_count && same_target(a, b),
         _ => a == b,
     }
 }
@@ -1147,6 +1183,32 @@ mod tests {
             button,
             count,
         })
+    }
+
+    #[test]
+    fn a_repeated_click_can_change_count_or_cross_a_block_boundary() {
+        let prior = click(0.5, 0.3, MouseButton::Left, 1);
+        let nearby = click(0.505, 0.301, MouseButton::Left, 2);
+        let step = ActionBlockStep::Click {
+            target: Target::Point(NormPoint { x: 0.5, y: 0.3 }),
+            button: MouseButton::Left,
+            count: 1,
+        };
+        let block = |steps| Update::Block(ActionBlock::new(steps).unwrap());
+        let wait_and_click = block(vec![ActionBlockStep::Wait { ms: 100 }, step.clone()]);
+        let click_and_type = block(vec![step, ActionBlockStep::TypeText { text: "ok".into() }]);
+        assert!(repeats_click(&prior, &nearby));
+        assert!(repeats_click(&nearby, &wait_and_click));
+        assert!(repeats_click(&wait_and_click, &click_and_type));
+        assert!(!repeats_click(&click_and_type, &prior));
+        assert!(!repeats_click(
+            &prior,
+            &click(0.509, 0.3, MouseButton::Left, 1)
+        ));
+        assert!(!repeats_click(
+            &prior,
+            &click(0.5, 0.3, MouseButton::Right, 1)
+        ));
     }
 
     #[test]

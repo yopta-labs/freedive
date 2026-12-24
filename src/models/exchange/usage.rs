@@ -20,6 +20,16 @@ struct Account {
     pending: Arc<Mutex<()>>,
 }
 
+pub(super) fn router_cost_microrub(report: &Value) -> Option<u64> {
+    let cost = &report["cost"];
+    let rub = cost
+        .as_f64()
+        .or_else(|| cost.as_str()?.parse::<f64>().ok())?;
+    (0.0..u64::MAX as f64 / 1e6)
+        .contains(&rub)
+        .then(|| (rub * 1e6).round() as u64)
+}
+
 impl Billing {
     pub(in crate::models) fn new(
         route: &ResolvedRoute,
@@ -84,13 +94,9 @@ impl Billing {
         if let Some(account) = &self.0 {
             // Сумма из ответа RouterAI не участвует в проверке долларового лимита.
             if account.route.endpoint.0.trim_end_matches('/') == "https://routerai.ru/api/v1"
-                && let Some(rub) = report["cost"]
-                    .as_f64()
-                    .or_else(|| report["cost"].as_str()?.parse::<f64>().ok())
-                && rub.is_finite()
-                && (0.0..u64::MAX as f64 / 1e6).contains(&rub)
+                && let Some(microrub) = router_cost_microrub(report)
             {
-                account.meter.record_router_cost((rub * 1e6).round() as u64);
+                account.meter.record_router_cost(microrub);
             }
             let usage = UsageMeter::default();
             usage.record(report);
@@ -172,6 +178,8 @@ mod tests {
     #[test]
     fn router_reports_combine_speech_and_chat_without_changing_the_usd_budget() {
         let meter = SessionMeter::new(None);
+        let (sender, totals) = std::sync::mpsc::channel();
+        meter.set_router_spend_sink(move |microrub| sender.send(microrub).unwrap());
         let pending = Arc::new(Mutex::new(()));
         let bind = |url: &str| {
             let provider = ProviderConfig {
@@ -196,9 +204,13 @@ mod tests {
             chat.settle_usage(&invalid);
         }
         assert_eq!(meter.reported_router_microrub(), None);
+        assert!(totals.try_recv().is_err());
         let speech = chat.for_role(CapabilityRole::Speech);
         speech.settle_usage(&json!({"cost":0.0141816181}));
+        assert_eq!(totals.try_recv().unwrap(), 14182);
         chat.settle_usage(&json!({"cost":"0.3421307"}));
+        assert_eq!(totals.try_recv().unwrap(), 356313);
+        assert!(totals.try_recv().is_err());
         assert_eq!(meter.reported_router_microrub(), Some(356313));
         assert_eq!(meter.known_micro_usd(), 0);
         assert!(meter.has_unknown());

@@ -7,13 +7,17 @@
 static NSArray<NSDictionary *> *voiceProfiles(void) {
     return @[
         @{@"provider":@"RouterAI", @"id":@"openai/gpt-6.1-terra", @"name":@"GPT-6.1 Terra"},
-        @{@"provider":@"RouterAI", @"id":@"openai/gpt-6.2-sol", @"name":@"GPT-6.2 Sol"},
-        @{@"provider":@"RouterAI", @"id":@"openai/gpt-5.6-luna", @"name":@"GPT-5.6 Luna"},
-        @{@"provider":@"RouterAI", @"id":@"openai/gpt-6.1-terra", @"name":@"Terra Priority", @"priority":@YES},
         @{@"provider":@"RouterAI", @"id":@"openai/gpt-6-luna", @"name":@"GPT-6 Luna"},
+        @{@"provider":@"RouterAI", @"id":@"openai/gpt-5.6-luna", @"name":@"GPT-5.6 Luna"},
+        @{@"provider":@"RouterAI", @"id":@"openai/gpt-6.2-sol", @"name":@"GPT-6.2 Sol"},
         @{@"provider":@"RouterAI", @"id":@"anthropic/claude-haiku-5.5", @"name":@"Claude Haiku 5.5"},
         @{@"provider":@"RouterAI", @"id":@"google/gemini-3.8-flash", @"name":@"Gemini 3.8 Flash"},
         @{@"provider":@"RouterAI", @"id":@"google/gemini-4-hydrogen", @"name":@"Gemini 4 Hydrogen"},
+        @{@"provider":@"RouterAI", @"id":@"deepseek/deepseek-v4.1-flash-1214", @"name":@"DeepSeek 4.1 Flash"},
+        @{@"provider":@"RouterAI", @"id":@"qwen/qwen4-35b-a3b", @"name":@"Qwen4 35B"},
+        @{@"provider":@"RouterAI", @"id":@"openai/gpt-6.1-terra", @"name":@"Terra Priority", @"priority":@YES},
+        @{@"provider":@"RouterAI", @"id":@"openai/gpt-6-luna", @"name":@"GPT-6 Luna Priority", @"priority":@YES},
+        @{@"provider":@"RouterAI", @"id":@"openai/gpt-5.6-luna", @"name":@"GPT-5.6 Luna Priority", @"priority":@YES},
         @{@"provider":@"OpenAI", @"id":@"gpt-6.1-terra", @"name":@"GPT-6.1 Terra"},
         @{@"provider":@"OpenAI", @"id":@"gpt-realtime-2.1", @"name":@"GPT-Realtime-2.1", @"live":@YES},
         @{@"provider":@"Google", @"id":@"gemini-4-live", @"name":@"Gemini 4 Live", @"live":@YES}
@@ -104,6 +108,7 @@ typedef NS_ENUM(NSInteger, FDMonitorState) {
 @property(nonatomic, strong) NSImageView *mic;
 @property(nonatomic, strong) NSTextField *heading, *detail, *descriptionLabel, *privacy, *profile, *logTitle, *empty;
 @property(nonatomic, strong) NSTextField *spend;
+@property(nonatomic) unsigned long long reportedSpend;
 @property(nonatomic, strong) NSButton *startButton, *pauseButton, *stopButton, *sendButton, *remember, *forget, *clear;
 @property(nonatomic, strong) NSPopUpButton *model, *mode;
 @property(nonatomic, strong) NSSecureTextField *key;
@@ -262,7 +267,7 @@ typedef NS_ENUM(NSInteger, FDMonitorState) {
     self.mode = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(334, 111, 223, 33) pullsDown:NO];
     for (NSString *mode in modeIDs()) [self.mode addItemWithTitle:modeTitle(mode)];
     self.mode.accessibilityLabel = @"Управление";
-    self.mode.toolTip = @"Выберите, когда FreeDive должен запрашивать подтверждение действий.";
+    self.mode.toolTip = @"Для важных действий выберите «С подтверждением» и сверяйте выбранную строку перед нажатием.";
     [form addSubview:self.mode];
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
     NSUInteger mode = [modeIDs() indexOfObject:[defaults stringForKey:@"voiceMode"] ?: @""];
@@ -397,7 +402,7 @@ typedef NS_ENUM(NSInteger, FDMonitorState) {
     if (live) {
         self.descriptionLabel.stringValue = @"Модель получает звук напрямую и может отвечать голосом.";
     } else if ([self.model.selectedItem.representedObject[@"priority"] boolValue]) {
-        self.descriptionLabel.stringValue = @"GPT-6.1 Terra с приоритетом на один сеанс. Тариф дороже обычного.";
+        self.descriptionLabel.stringValue = @"Приоритет только на этот сеанс. Тариф дороже обычного.";
         self.descriptionLabel.textColor = NSColor.labelColor;
     } else if ([self.model.selectedItem.representedObject[@"id"] isEqual:@"openai/gpt-5.6-luna"]) {
         self.descriptionLabel.stringValue = @"Быстрые команды и работа с формами. Для рисунков попробуйте Terra.";
@@ -560,9 +565,10 @@ typedef NS_ENUM(NSInteger, FDMonitorState) {
     self.profile.stringValue = [NSString stringWithFormat:@"%@   /   %@", self.model.title, modeTitle(mode)];
 }
 
-- (void)outcome:(NSDictionary *)event {
+- (void)updateSpend:(NSDictionary *)event {
     NSNumber *amount = event[@"reported_router_microrub"];
-    if ([self.provider isEqual:@"RouterAI"] && [amount isKindOfClass:NSNumber.class] && amount.doubleValue >= 0) {
+    if ([self.provider isEqual:@"RouterAI"] && [amount isKindOfClass:NSNumber.class] && amount.doubleValue >= 0 && amount.unsignedLongLongValue >= self.reportedSpend) {
+        self.reportedSpend = amount.unsignedLongLongValue;
         NSNumberFormatter *rub = [[NSNumberFormatter alloc] init];
         rub.locale = [NSLocale localeWithLocaleIdentifier:@"ru_RU"];
         rub.numberStyle = NSNumberFormatterDecimalStyle;
@@ -573,6 +579,9 @@ typedef NS_ENUM(NSInteger, FDMonitorState) {
         self.spend.hidden = NO;
         self.profile.frame = NSMakeRect(29, 391, 387, 25);
     }
+}
+
+- (void)outcome:(NSDictionary *)event {
     NSString *status = event[@"outcome"];
     BOOL answered = [event[@"answered"] boolValue];
     BOOL acted = [event[@"acted"] boolValue];
@@ -658,6 +667,8 @@ typedef NS_ENUM(NSInteger, FDMonitorState) {
         if ([self.state isEqual:@"listening"]) [self showState:@"listening" detail:nil];
     } else if ([type isEqual:@"action"]) {
         [self action:event[@"name"]];
+    } else if ([type isEqual:@"spend"]) {
+        [self updateSpend:event];
     } else if ([type isEqual:@"outcome"]) {
         [self outcome:event];
     } else if ([type isEqual:@"transcript"]) {
@@ -681,12 +692,20 @@ typedef NS_ENUM(NSInteger, FDMonitorState) {
     self.lastAction = nil;
     self.process = nil;
     if ([self.model.selectedItem.representedObject[@"priority"] boolValue]) {
-        [self.model selectItemAtIndex:0];
+        NSString *modelID = self.model.selectedItem.representedObject[@"id"];
+        for (NSMenuItem *item in self.model.itemArray) {
+            NSDictionary *profile = item.representedObject;
+            if ([profile[@"id"] isEqual:modelID] && ![profile[@"priority"] boolValue]) {
+                [self.model selectItem:item];
+                break;
+            }
+        }
         [self modelChanged];
     }
     self.command.stringValue = @"";
     if (self.spend.stringValue.length) [self append:self.spend.stringValue from:@"По отчётам RouterAI"];
     self.spend.stringValue = @"";
+    self.reportedSpend = 0;
     if (problem.length) [self report:problem];
     [self updateKey];
     [self layoutSession:NO];

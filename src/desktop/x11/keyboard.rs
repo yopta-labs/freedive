@@ -6,7 +6,10 @@ use std::sync::{
 use x11rb::{
     connection::RequestConnection,
     errors::ReplyError,
-    protocol::xkb::{self, ConnectionExt as _},
+    protocol::{
+        xkb::{self, ConnectionExt as _},
+        xproto::ModMask,
+    },
 };
 
 static REPEAT_GAP_MS: LazyLock<AtomicU64> = LazyLock::new(|| {
@@ -34,6 +37,8 @@ fn repeat_gap_ms(previous: Option<u8>, code: u8) -> u64 {
 }
 
 const SHIFT: u32 = 0xffe1;
+const CAPS_LOCK: u32 = 0xffe5;
+const NUM_LOCK: u32 = 0xff7f;
 const F8: u32 = 0xffc5;
 pub(crate) const ESCAPE: u32 = 0xff1b;
 pub(crate) const RETURN: u32 = 0xff0d;
@@ -171,6 +176,35 @@ impl Map {
             .chunks_exact(usize::from(self.reply.keysyms_per_keycode))
             .enumerate()
             .map(|(i, row)| (self.first + i as u8, row))
+    }
+
+    fn row(&self, code: u8) -> Option<&[u32]> {
+        let width = usize::from(self.reply.keysyms_per_keycode);
+        let index = usize::from(code.checked_sub(self.first)?) * width;
+        self.reply
+            .keysyms
+            .get(index..index + width)
+            .filter(|row| !row.is_empty())
+    }
+
+    fn safe_locks(&self, modifiers: &[u8]) -> ModMask {
+        let width = modifiers.len() / 8;
+        let mut allowed = ModMask::default();
+        // На нестандартных раскладках Mod2 может быть назначен не только NumLock.
+        for (index, mask, symbol) in [(1, ModMask::LOCK, CAPS_LOCK), (4, ModMask::M2, NUM_LOCK)] {
+            let codes = &modifiers[index * width..(index + 1) * width];
+            if codes.iter().any(|&code| code != 0)
+                && codes.iter().all(|&code| {
+                    code == 0
+                        || self.row(code).is_some_and(|row| {
+                            row[0] == symbol && row.iter().all(|&key| key == 0 || key == symbol)
+                        })
+                })
+            {
+                allowed |= mask;
+            }
+        }
+        allowed
     }
 
     fn lookup(&self, symbol: u32) -> Option<(u8, bool)> {
@@ -387,6 +421,45 @@ fn tap(conn: &RustConnection, code: u8, delta: i16) -> XResult<()> {
 
 type Stroke = (u8, bool, i16);
 
+#[derive(Debug, PartialEq, Eq)]
+struct TextState {
+    group: u8,
+    caps: bool,
+}
+
+impl TextState {
+    fn read(conn: &RustConnection, root: Window, xkb: bool, locks: ModMask) -> XResult<Self> {
+        if xkb {
+            let state = conn.xkb_get_state(xkb::ID::USE_CORE_KBD.into())?.reply()?;
+            Self::xkb(&state, locks)
+        } else {
+            Self::core(conn.query_pointer(root)?.reply()?.mask, locks)
+        }
+    }
+
+    fn xkb(state: &xkb::GetStateReply, locks: ModMask) -> XResult<Self> {
+        if state.base_group != 0 || state.latched_group != 0 {
+            return Err("X11 keyboard group shift is active".into());
+        }
+        let mods = state.mods | state.base_mods | state.latched_mods | state.locked_mods;
+        Self::checked(state.group.into(), mods, locks)
+    }
+
+    fn core(mask: KeyButMask, locks: ModMask) -> XResult<Self> {
+        Self::checked(0, ModMask::from(u16::from(mask) & 0xff), locks)
+    }
+
+    fn checked(group: u8, mods: ModMask, locks: ModMask) -> XResult<Self> {
+        if !locks.contains(mods) {
+            return Err("X11 text entry blocked by an active modifier".into());
+        }
+        Ok(Self {
+            group,
+            caps: mods.contains(ModMask::LOCK),
+        })
+    }
+}
+
 #[derive(Default)]
 struct TextBatch {
     strokes: Vec<Stroke>,
@@ -425,9 +498,29 @@ impl TextBatch {
     }
 }
 
+struct TemporaryKey {
+    code: u8,
+    row: Vec<u32>,
+}
+
+impl TemporaryKey {
+    fn remember(&mut self, installed: &Map) {
+        // XKB может дополнить строку символами для других уровней раскладки.
+        if let Some(row) = installed.row(self.code)
+            && row[0] == self.row[0]
+        {
+            self.row = row.to_vec();
+        }
+    }
+
+    fn unchanged(&self, current: &Map) -> bool {
+        current.row(self.code) == Some(self.row.as_slice())
+    }
+}
+
 struct TemporaryKeys<'a> {
     conn: &'a RustConnection,
-    active: Vec<(u32, u8)>,
+    active: Vec<TemporaryKey>,
     width: u8,
 }
 
@@ -437,32 +530,41 @@ impl TemporaryKeys<'_> {
             return Ok(());
         }
         let current = Map::read(self.conn)?;
+        if current.reply.keysyms_per_keycode != self.width
+            || bindings.iter().any(|&(_, code)| {
+                current
+                    .row(code)
+                    .is_none_or(|row| row.iter().any(|&v| v != 0))
+            })
+        {
+            return Err("X11 keyboard mapping changed".into());
+        }
         let mut pending = Vec::with_capacity(bindings.len());
         for &(sym, code) in bindings {
-            if !current
-                .entries()
-                .any(|(c, row)| c == code && row.iter().all(|&v| v == 0))
-            {
-                return Err("X11 keyboard mapping changed".into());
-            }
             let mut row = vec![0; usize::from(self.width)];
             row[0] = sym;
             pending.push(
                 self.conn
                     .change_keyboard_mapping(1, code, self.width, &row)?,
             );
-            self.active.push((sym, code));
+            self.active.push(TemporaryKey { code, row });
         }
         // Запрашиваем карту после всей серии, без ожидания ответа между отдельными кодами.
         let installed = Map::read(self.conn)?;
-        for request in pending {
-            request.check()?;
+        let mut error = None;
+        for (key, request) in self.active.iter_mut().zip(pending) {
+            if let Err(e) = request.check() {
+                // Неподтверждённую строку нельзя считать своей при откате.
+                key.row.clear();
+                error = Some(e);
+            } else {
+                key.remember(&installed);
+            }
         }
-        if bindings.iter().any(|&(sym, code)| {
-            !installed
-                .entries()
-                .any(|(c, row)| c == code && row[0] == sym)
-        }) {
+        if let Some(e) = error {
+            return Err(e.into());
+        }
+        if !self.active.iter().all(|key| key.unchanged(&installed)) {
             return Err("X11 temporary keyboard mapping was not installed".into());
         }
         // Chromium обновляет раскладку после MappingNotify асинхронно.
@@ -479,26 +581,34 @@ impl TemporaryKeys<'_> {
         Ok(())
     }
 
+    fn verify(&self) -> XResult<()> {
+        if !self.active.is_empty() {
+            let current = Map::read(self.conn)?;
+            if self.active.iter().any(|key| !key.unchanged(&current)) {
+                return Err("X11 temporary keyboard mapping changed during text entry".into());
+            }
+        }
+        Ok(())
+    }
+
     fn restore(&mut self) -> XResult<()> {
         if self.active.is_empty() {
             return Ok(());
         }
         let current = Map::read(self.conn)?;
-        let blank = vec![0; usize::from(self.width)];
-        let mut error = None;
-        for (sym, code) in self.active.drain(..) {
-            // Do not overwrite a concurrent keyboard layout change.
-            if current.entries().any(|(c, row)| c == code && row[0] == sym)
-                && let Err(e) = self
-                    .conn
-                    .change_keyboard_mapping(1, code, self.width, &blank)?
-                    .check()
-            {
-                error = Some(e);
+        let width = current.reply.keysyms_per_keycode;
+        let blank = vec![0; usize::from(width)];
+        let mut pending = Vec::new();
+        for key in self.active.drain(..) {
+            if key.unchanged(&current) {
+                pending.push(
+                    self.conn
+                        .change_keyboard_mapping(1, key.code, width, &blank)?,
+                );
             }
         }
-        if let Some(e) = error {
-            return Err(e.into());
+        for request in pending {
+            request.check()?;
         }
         Ok(())
     }
@@ -516,10 +626,14 @@ pub(super) async fn type_text(conn: &RustConnection, root: Window, text: &str) -
         return Err("X11 text entry requires a focused window".into());
     }
     let map = Map::read(conn)?;
+    let modifiers = conn.get_modifier_mapping()?.reply()?.keycodes;
+    let locks = map.safe_locks(&modifiers);
+    let xkb = enable_xkb(conn);
+    let initial = TextState::read(conn, root, xkb, locks)?;
     let available: Vec<_> = map
         .entries()
         .rev()
-        .filter(|(_, row)| row.iter().all(|&v| v == 0))
+        .filter(|(code, row)| !modifiers.contains(code) && row.iter().all(|&v| v == 0))
         .map(|(code, _)| code)
         .collect();
     let mut temporary = TemporaryKeys {
@@ -527,30 +641,21 @@ pub(super) async fn type_text(conn: &RustConnection, root: Window, text: &str) -
         active: Vec::new(),
         width: map.reply.keysyms_per_keycode,
     };
-    let (keys, active, caps) = if enable_xkb(conn) {
-        let state = conn.xkb_get_state(xkb::ID::USE_CORE_KBD.into())?.reply()?;
-        let keys = keysyms(conn, map.first, conn.setup().max_keycode - map.first + 1)?;
-        (
-            Some(keys),
-            u8::from(state.group),
-            state.mods.contains(xproto::ModMask::LOCK),
-        )
-    } else {
-        let caps = conn
-            .query_pointer(root)?
-            .reply()?
-            .mask
-            .contains(KeyButMask::LOCK);
-        (None, 0, caps)
-    };
+    let keys = xkb
+        .then(|| keysyms(conn, map.first, conn.setup().max_keycode - map.first + 1))
+        .transpose()?;
     let lookup = |ch| {
         let (code, shift, delta) = match &keys {
-            Some(keys) => lookup_group(keys, map.first, active, ch),
+            Some(keys) => lookup_group(keys, map.first, initial.group, ch),
             None => map
                 .lookup(char_symbol(ch))
                 .map(|(code, shift)| (code, shift, 0)),
         }?;
-        Some((code, shift ^ (ch.is_alphabetic() && caps), delta))
+        (!modifiers.contains(&code)).then_some((
+            code,
+            shift ^ (ch.is_alphabetic() && initial.caps),
+            delta,
+        ))
     };
     let mut previous = None;
     let mut chars = text.chars().peekable();
@@ -568,6 +673,13 @@ pub(super) async fn type_text(conn: &RustConnection, root: Window, text: &str) -
             };
             if gap != 0 {
                 tokio::time::sleep(std::time::Duration::from_millis(gap)).await;
+            }
+            let modifier_map = conn.get_modifier_mapping()?;
+            temporary.verify()?;
+            if TextState::read(conn, root, xkb, locks)? != initial
+                || modifier_map.reply()?.keycodes != modifiers
+            {
+                return Err("X11 keyboard state changed during text entry".into());
             }
             if conn.get_input_focus()?.reply()?.focus != focus {
                 return Err("X11 input focus changed during text entry".into());
@@ -622,6 +734,103 @@ fn editor_level(row: &[u32], state: KeyButMask) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_map(syms: Vec<u32>) -> Map {
+        Map {
+            first: 8,
+            reply: xproto::GetKeyboardMappingReply {
+                keysyms_per_keycode: 4,
+                keysyms: syms,
+                ..Default::default()
+            },
+        }
+    }
+
+    #[test]
+    fn text_rejects_held_latched_and_locked_shortcut_modifiers() {
+        let locks = ModMask::LOCK | ModMask::M2;
+        for mask in [
+            ModMask::SHIFT,
+            ModMask::CONTROL,
+            ModMask::M1,
+            ModMask::M3,
+            ModMask::M4,
+            ModMask::M5,
+        ] {
+            for state in [
+                xkb::GetStateReply {
+                    mods: mask | locks,
+                    ..Default::default()
+                },
+                xkb::GetStateReply {
+                    base_mods: mask,
+                    ..Default::default()
+                },
+                xkb::GetStateReply {
+                    latched_mods: mask,
+                    ..Default::default()
+                },
+                xkb::GetStateReply {
+                    locked_mods: mask,
+                    ..Default::default()
+                },
+            ] {
+                assert!(TextState::xkb(&state, locks).is_err());
+            }
+            let core = KeyButMask::from(u16::from(mask)) | KeyButMask::MOD2;
+            assert!(TextState::core(core, locks).is_err());
+        }
+    }
+
+    #[test]
+    fn text_allows_caps_and_num_lock_only_on_dedicated_slots() {
+        let map = test_map(vec![
+            CAPS_LOCK, 0, CAPS_LOCK, 0, NUM_LOCK, 0, 0, 0, 0xffe9, 0, 0, 0,
+        ]);
+        let mut modifiers = [0; 16];
+        modifiers[2] = 8;
+        modifiers[8] = 9;
+        let locks = map.safe_locks(&modifiers);
+        assert_eq!(locks, ModMask::LOCK | ModMask::M2);
+        let mut state = xkb::GetStateReply {
+            locked_mods: locks,
+            group: xkb::Group::M2,
+            locked_group: xkb::Group::M2,
+            ..Default::default()
+        };
+        assert_eq!(
+            TextState::xkb(&state, locks).unwrap(),
+            TextState {
+                group: 1,
+                caps: true
+            }
+        );
+        state.latched_group = 1;
+        assert!(TextState::xkb(&state, locks).is_err());
+        let core = KeyButMask::LOCK | KeyButMask::MOD2 | KeyButMask::BUTTON1;
+        assert!(TextState::core(core, locks).unwrap().caps);
+        modifiers[9] = 10;
+        assert!(TextState::core(core, map.safe_locks(&modifiers)).is_err());
+        assert!(TextState::core(KeyButMask::default(), map.safe_locks(&[])).is_ok());
+    }
+
+    #[test]
+    fn temporary_keys_require_the_entire_installed_row_before_tapping_or_restoring() {
+        let sym = char_symbol('М');
+        let mut key = TemporaryKey {
+            code: 8,
+            row: vec![sym, 0, 0, 0],
+        };
+        let mut map = test_map(vec![sym, 0, sym, 0]);
+        key.remember(&map);
+        assert!(key.unchanged(&map));
+        map.reply.keysyms[1] = char_symbol('я');
+        assert!(!key.unchanged(&map));
+        map.reply.keysyms[1] = 0;
+        map.reply.keysyms[0] = char_symbol('к');
+        assert!(!key.unchanged(&map));
+        assert!(!key.unchanged(&test_map(vec![])));
+    }
 
     #[test]
     fn prepares_distinct_unicode_keys_before_emitting_the_first_stroke() {

@@ -32,7 +32,7 @@ pub use block::{ActionBlock, ActionBlockStep, BlockOutcome};
 pub use canvas::{AnnotationLayer, AnnotationLifecycle, AnnotationOwner};
 pub use claim::{ClaimError, DesktopClaim};
 pub use gate::Effect;
-pub(crate) use gate::identical as same_desktop_action;
+pub(crate) use gate::repeats_click;
 pub use hold::{
     HeldGroup, HeldInput, HeldInputState, HeldInputs, HeldKeys, HoldSpec, HoldState, Modifier,
 };
@@ -637,13 +637,14 @@ pub enum VoiceProgress {
     Action {
         name: &'static str,
     },
+    Spend {
+        reported_router_microrub: u64,
+    },
     Outcome {
         outcome: CommandOutcome,
         acted: bool,
         answered: bool,
         failure: Option<FailureDetail>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        reported_router_microrub: Option<u64>,
     },
 }
 

@@ -24,6 +24,18 @@ static BOOL storedRouterKey;
 - (NSURL *)executable { return NSBundle.mainBundle.executableURL; }
 @end
 
+static void chooseModel(FDPanelFixture *panel, NSString *modelID, BOOL priority) {
+    for (NSMenuItem *item in panel.model.itemArray) {
+        NSDictionary *profile = item.representedObject;
+        if ([profile[@"id"] isEqual:modelID] && [profile[@"priority"] boolValue] == priority) {
+            [panel.model selectItem:item];
+            [panel modelChanged];
+            return;
+        }
+    }
+    abort();
+}
+
 static NSDictionary *readFrame(void) {
     char line[16384];
     assert(fgets(line, sizeof(line), stdin));
@@ -39,10 +51,17 @@ static void respond(const char *json) {
 static void studio(void) {
     NSDictionary *first = readFrame();
     assert([first[@"type"] isEqual:@"start"] && [first[@"key"] isEqual:fakeKey]);
-    assert([first[@"model"] isEqual:@"openai/gpt-6.1-terra"] && [first[@"mode"] isEqual:@"step_confirm"]);
+    assert([first[@"mode"] isEqual:@"step_confirm"]);
+    if ([first[@"text_only"] boolValue]) {
+        assert([first[@"priority"] boolValue]);
+        assert([(@[@"openai/gpt-6.1-terra", @"openai/gpt-6-luna", @"openai/gpt-5.6-luna"]) containsObject:first[@"model"]]);
+    } else {
+        assert(![first[@"priority"] boolValue] && [first[@"model"] isEqual:@"openai/gpt-6.1-terra"]);
+    }
     assert(![NSProcessInfo.processInfo.environment.allValues containsObject:fakeKey]);
     if ([first[@"text_only"] boolValue]) {
         respond("{\"type\":\"state\",\"state\":\"ready\",\"mode\":\"step_confirm\"}");
+        respond("{\"type\":\"spend\",\"reported_router_microrub\":715123}");
     } else {
         respond("{\"type\":\"state\",\"state\":\"listening\",\"mode\":\"step_confirm\"}");
         respond("{\"type\":\"level\",\"value\":42}");
@@ -101,44 +120,30 @@ static void testPanel(void) {
     [panel start];
     assert(!panel.active && !pending && [panel.detail.stringValue containsString:@"ключ"]);
     panel.key.stringValue = fakeKey;
-    [panel.model selectItemAtIndex:1];
-    [panel modelChanged];
-    assert([panel.key.stringValue isEqual:fakeKey] && [panel.provider isEqual:@"RouterAI"]);
-    assert([panel.model.selectedItem.representedObject[@"id"] isEqual:@"openai/gpt-6.2-sol"]);
-    [panel.model selectItemAtIndex:2];
-    [panel modelChanged];
-    assert([panel.key.stringValue isEqual:fakeKey] && [panel.provider isEqual:@"RouterAI"]);
-    assert([panel.model.selectedItem.representedObject[@"id"] isEqual:@"openai/gpt-5.6-luna"]);
-    [panel.model selectItemAtIndex:3];
-    [panel modelChanged];
-    assert([panel.key.stringValue isEqual:fakeKey] && [panel.provider isEqual:@"RouterAI"]);
-    assert([panel.descriptionLabel.stringValue containsString:@"дороже"]);
     panel.remember.state = NSControlStateValueOn;
-    NSArray *routerModels = @[@"openai/gpt-6-luna", @"anthropic/claude-haiku-5.5", @"google/gemini-3.8-flash", @"google/gemini-4-hydrogen"];
-    for (NSUInteger i = 0; i < routerModels.count; ++i) {
-        [panel.model selectItemAtIndex:4 + i];
+    assert(panel.model.numberOfItems == 15);
+    for (NSMenuItem *item in panel.model.itemArray) {
+        NSDictionary *profile = item.representedObject;
+        if (![profile[@"provider"] isEqual:@"RouterAI"]) continue;
+        [panel.model selectItem:item];
         [panel modelChanged];
-        assert([panel.model.selectedItem.representedObject[@"id"] isEqual:routerModels[i]]);
         assert([panel.key.stringValue isEqual:fakeKey] && [panel.provider isEqual:@"RouterAI"]);
         assert(!panel.startText.hidden && panel.remember.state == NSControlStateValueOn);
         assert([panel.model.title sizeWithAttributes:@{NSFontAttributeName:panel.model.font}].width < panel.model.frame.size.width - 26);
+        assert([panel.descriptionLabel.stringValue containsString:@"дороже"] == [profile[@"priority"] boolValue]);
     }
-    [panel.model selectItemAtIndex:8];
-    [panel modelChanged];
+    chooseModel(panel, @"gpt-6.1-terra", NO);
     assert(!panel.key.stringValue.length && [panel.provider isEqual:@"OpenAI"]);
     assert([panel.model.selectedItem.representedObject[@"id"] isEqual:@"gpt-6.1-terra"]);
     assert([keyPage(panel.provider).host isEqual:@"platform.openai.com"]);
     assert(panel.remember.state == NSControlStateValueOff);
     panel.key.stringValue = fakeKey;
-    [panel.model selectItemAtIndex:9];
-    [panel modelChanged];
+    chooseModel(panel, @"gpt-realtime-2.1", NO);
     assert([panel.key.stringValue isEqual:fakeKey] && [panel.provider isEqual:@"OpenAI"]);
-    [panel.model selectItemAtIndex:10];
-    [panel modelChanged];
+    chooseModel(panel, @"gemini-4-live", NO);
     assert(!panel.key.stringValue.length && [panel.privacy.stringValue containsString:@"Google"]);
     panel.key.stringValue = fakeKey;
-    [panel.model selectItemAtIndex:0];
-    [panel modelChanged];
+    chooseModel(panel, @"openai/gpt-6.1-terra", NO);
     assert(!panel.key.stringValue.length && [panel.provider isEqual:@"RouterAI"]);
     [panel.mode selectItemAtIndex:1];
     panel.key.stringValue = fakeKey;
@@ -175,9 +180,10 @@ static void testPanel(void) {
     [panel receive:@{@"type":@"outcome",@"outcome":@"completed",@"acted":@YES,@"answered":@NO}];
     assert([panel.history.string containsString:@"Прокрутка выполнена"]);
     assert(panel.spend.hidden);
-    [panel receive:@{@"type":@"outcome",@"outcome":@"completed",@"acted":@YES,@"answered":@YES,@"reported_router_microrub":@88}];
+    [panel receive:@{@"type":@"spend",@"reported_router_microrub":@88}];
     assert(!panel.spend.hidden && [panel.spend.stringValue containsString:@"< 0,01 ₽"]);
-    [panel receive:@{@"type":@"outcome",@"outcome":@"completed",@"acted":@YES,@"answered":@YES,@"reported_router_microrub":@356313}];
+    [panel receive:@{@"type":@"spend",@"reported_router_microrub":@356313}];
+    [panel receive:@{@"type":@"spend",@"reported_router_microrub":@77}];
     assert([panel.spend.stringValue containsString:@"0,36 ₽"]);
     assert(NSMaxX(panel.profile.frame) < NSMinX(panel.spend.frame));
     [panel receive:@{@"type":@"outcome",@"outcome":@"applied_unverified",@"acted":@YES,@"answered":@YES}];
@@ -209,18 +215,20 @@ static void testPanel(void) {
     waitUntil(^BOOL{ return again.command.enabled; });
     [again close];
     waitUntil(^BOOL{ return !again.active; });
-    [again.model selectItemAtIndex:3];
-    [again modelChanged];
-    [again startTyping];
-    waitUntil(^BOOL{ return again.command.enabled && [again.state isEqual:@"ready"]; });
-    assert(again.textOnly && again.level.hidden && !again.hasAudio);
-    [again receive:@{@"type":@"outcome",@"outcome":@"completed",@"acted":@YES,@"answered":@YES,@"reported_router_microrub":@715123}];
-    [again stop];
-    waitUntil(^BOOL{ return !again.active; });
-    assert([again.history.string containsString:@"0,72 ₽"] && again.spend.hidden);
-    [again close];
-    assert(!again.history.string.length);
-    assert(again.model.indexOfSelectedItem == 0);
+    for (NSString *modelID in @[@"openai/gpt-6.1-terra", @"openai/gpt-6-luna", @"openai/gpt-5.6-luna"]) {
+        chooseModel(again, modelID, YES);
+        [again startTyping];
+        waitUntil(^BOOL{ return again.command.enabled && [again.state isEqual:@"ready"]; });
+        assert(again.textOnly && again.level.hidden && !again.hasAudio);
+        waitUntil(^BOOL{ return !again.spend.hidden && [again.spend.stringValue containsString:@"0,72 ₽"]; });
+        [again stop];
+        waitUntil(^BOOL{ return !again.active; });
+        assert([again.history.string containsString:@"0,72 ₽"] && again.spend.hidden);
+        [again close];
+        assert(!again.history.string.length);
+        assert([again.model.selectedItem.representedObject[@"id"] isEqual:modelID]);
+        assert(![again.model.selectedItem.representedObject[@"priority"] boolValue]);
+    }
     [NSUserDefaults.standardUserDefaults setObject:@"gpt-6.1-terra" forKey:@"voiceModel"];
     FDPanelFixture *previous = [[FDPanelFixture alloc] initWithFrame:window.contentView.bounds];
     assert([previous.provider isEqual:@"OpenAI"] && previous.forget.hidden);

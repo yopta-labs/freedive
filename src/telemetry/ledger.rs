@@ -185,9 +185,10 @@ impl JsonlLedger {
     }
 
     pub fn usage_records(&self, days: usize) -> io::Result<Vec<UsageRecord>> {
-        let rows = self.read("usage", days, |r: &UsageRecord, day| {
+        let mut rows = self.read("usage", days, |r: &UsageRecord, day| {
             valid_usage(r) && date(r.timestamp_ms / DAY_MS) == day
         })?;
+        rows.sort_by_key(|r| r.timestamp_ms);
         Ok(rows.into_iter().map(UsageRecord::with_totals).collect())
     }
 
@@ -196,9 +197,11 @@ impl JsonlLedger {
     }
 
     pub fn history_records(&self, days: usize) -> io::Result<Vec<HistoryRecord>> {
-        self.read("history", days, |r: &HistoryRecord, day| {
+        let mut rows = self.read("history", days, |r: &HistoryRecord, day| {
             date(r.timestamp_ms / DAY_MS) == day
-        })
+        })?;
+        rows.sort_by_key(|r| r.timestamp_ms);
+        Ok(rows)
     }
 
     pub fn find_history_steps(&self, session_id: Uuid) -> io::Result<Option<HistorySteps>> {

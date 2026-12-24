@@ -39,6 +39,10 @@ enum Model {
     RouterFlash,
     #[serde(rename = "google/gemini-4-hydrogen")]
     RouterHydrogen,
+    #[serde(rename = "deepseek/deepseek-v4.1-flash-1214")]
+    RouterDeepSeek,
+    #[serde(rename = "qwen/qwen4-35b-a3b")]
+    RouterQwen,
     #[serde(rename = "gpt-6.1-terra")]
     Terra,
     #[serde(rename = "gpt-realtime-2.1")]
@@ -107,9 +111,11 @@ impl CredentialsStore for SessionKey {
 fn router_profile(model: &str) -> String {
     let effort = match model {
         "anthropic/claude-haiku-5.5" => "",
-        "openai/gpt-6.2-sol" | "google/gemini-3.8-flash" | "google/gemini-4-hydrogen" => {
-            "reasoning_effort = \"low\""
-        }
+        "openai/gpt-6.2-sol"
+        | "google/gemini-3.8-flash"
+        | "google/gemini-4-hydrogen"
+        | "deepseek/deepseek-v4.1-flash-1214"
+        | "qwen/qwen4-35b-a3b" => "reasoning_effort = \"low\"",
         _ => "reasoning_effort = \"none\"",
     };
     format!(
@@ -137,7 +143,12 @@ speech = "stt"
 
 fn profile(settings: Settings, base: AppConfig) -> Result<(AppConfig, SessionKey), ModelError> {
     let raw = Zeroizing::new(settings.key);
-    if settings.priority && !matches!(settings.model, Model::RouterTerra) {
+    if settings.priority
+        && !matches!(
+            settings.model,
+            Model::RouterTerra | Model::RouterLuna | Model::RouterLuna6
+        )
+    {
         return Err(invalid());
     }
     // Имя модели выбирает фиксированный адрес. Внешний профиль не получает ключ.
@@ -149,6 +160,8 @@ fn profile(settings: Settings, base: AppConfig) -> Result<(AppConfig, SessionKey
         Model::RouterHaiku => router_profile("anthropic/claude-haiku-5.5"),
         Model::RouterFlash => router_profile("google/gemini-3.8-flash"),
         Model::RouterHydrogen => router_profile("google/gemini-4-hydrogen"),
+        Model::RouterDeepSeek => router_profile("deepseek/deepseek-v4.1-flash-1214"),
+        Model::RouterQwen => router_profile("qwen/qwen4-35b-a3b"),
         Model::Terra => r#"
 [providers.terra]
 kind = "openai-responses"
@@ -597,16 +610,24 @@ mod tests {
 
     #[test]
     fn priority_is_session_only_and_never_used_for_transcription() {
-        for enabled in [false, true] {
-            let mut start = settings("openai/gpt-6.1-terra");
-            start.priority = enabled;
-            let (app, _) = profile(start, AppConfig::default()).unwrap();
-            assert_eq!(app.providers["router"].service_tier.is_some(), enabled);
-            assert_eq!(app.providers["stt"].service_tier, None);
+        for model in [
+            "openai/gpt-6.1-terra",
+            "openai/gpt-6-luna",
+            "openai/gpt-5.6-luna",
+        ] {
+            for enabled in [false, true] {
+                let mut start = settings(model);
+                start.priority = enabled;
+                let (app, _) = profile(start, AppConfig::default()).unwrap();
+                assert_eq!(app.providers["router"].service_tier.is_some(), enabled);
+                assert_eq!(app.providers["stt"].service_tier, None);
+            }
         }
-        let mut start = settings("openai/gpt-5.6-luna");
-        start.priority = true;
-        assert!(profile(start, AppConfig::default()).is_err());
+        for model in ["openai/gpt-6.2-sol", "gpt-6.1-terra", "qwen/qwen4-35b-a3b"] {
+            let mut start = settings(model);
+            start.priority = true;
+            assert!(profile(start, AppConfig::default()).is_err());
+        }
     }
 
     #[test]
@@ -711,6 +732,8 @@ mod tests {
             "anthropic/claude-haiku-5.5",
             "google/gemini-3.8-flash",
             "google/gemini-4-hydrogen",
+            "deepseek/deepseek-v4.1-flash-1214",
+            "qwen/qwen4-35b-a3b",
         ] {
             let mut base = AppConfig::default();
             base.providers.insert(
@@ -754,7 +777,9 @@ mod tests {
                     "anthropic/claude-haiku-5.5" => None,
                     "openai/gpt-6.2-sol"
                     | "google/gemini-3.8-flash"
-                    | "google/gemini-4-hydrogen" => Some("low"),
+                    | "google/gemini-4-hydrogen"
+                    | "deepseek/deepseek-v4.1-flash-1214"
+                    | "qwen/qwen4-35b-a3b" => Some("low"),
                     _ => Some("none"),
                 }
             );

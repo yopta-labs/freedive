@@ -25,7 +25,8 @@ fn desktop_instructions(cfg: &Settings, epoch: &HttpEpoch, tools: bool) -> Strin
             prompt.push_str(" Aim at the center of the actual control. Measure x and y as fractions of the entire screenshot width and height from the top left.");
         }
         prompt.push_str(" Do not repeat an action if the requested state is already visible.");
-        prompt.push_str(" A visible change only confirms that the screen reacted. Before applying or saving changes, verify each requested value separately on the current screen. Match each control to its own label and row. Preserve unrelated settings.");
+        prompt.push_str(" A visible change only confirms that the screen reacted. Read identifiers digit by digit and follow the same row to its control. If navigation opened the wrong item, go back safely and find the exact match before changing anything. Check every requested field and checkbox against the current screenshot before saving. Preserve all unrelated values.");
+        prompt.push_str(" Button labels describe possible actions. Verify the current state from status text or field values. Never infer completion from an available button.");
         prompt.push_str(" If the target is off screen, scroll toward it. If input or confirmation is unavailable, stop and say what remains. To draw in a document select an app tool, then drag on the canvas away from the toolbar before changing tools. Prefer shortcuts shown on buttons. Drag rectangles and ellipses between diagonally opposite corners with nonzero width and height. Use separate drags for lines.");
         if matches!(
             epoch.mode(),

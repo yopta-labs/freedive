@@ -475,7 +475,9 @@ fn private_payloads_cannot_enter_usage_or_history() {
             ))
             .unwrap();
     }
-    assert_eq!(ledger.history_records(1).unwrap().len(), 2);
+    let rows = ledger.history_records(1).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(rows[0].timestamp_ms < rows[1].timestamp_ms);
     assert_eq!(
         ledger.find_history_steps(id).unwrap().unwrap().steps()[1].offset_ms,
         20

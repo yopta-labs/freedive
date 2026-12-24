@@ -76,6 +76,9 @@ static int studio(void) {
     if ([mode isEqual:@"large"]) writeText(sizedEvent(65537));
     else if ([mode isEqual:@"unknown"]) writeText(@"{\"type\":\"settings\"}\n");
     else if ([mode isEqual:@"wrong-field"]) writeText(@"{\"type\":\"text\",\"text\":42}\n");
+    else if ([mode isEqual:@"negative"]) writeText(@"{\"type\":\"spend\",\"reported_router_microrub\":-1}\n");
+    else if ([mode isEqual:@"boolean"]) writeText(@"{\"type\":\"spend\",\"reported_router_microrub\":true}\n");
+    else if ([mode isEqual:@"fraction"]) writeText(@"{\"type\":\"spend\",\"reported_router_microrub\":0.5}\n");
     else writeText(@"not-json\n");
     writeText(@"{\"type\":\"state\",\"state\":\"ready\"}\n");
     for (;;) pause();
@@ -145,6 +148,9 @@ int main(int argc, const char *argv[]) {
         run(exe, @"invalid", -1, 0);
         run(exe, @"unknown", -1, 0);
         run(exe, @"wrong-field", -1, 0);
+        run(exe, @"negative", -1, 0);
+        run(exe, @"boolean", -1, 0);
+        run(exe, @"fraction", -1, 0);
         run(exe, @"truncated", -1, 0);
         run(exe, @"large", -1, 0);
         run(exe, @"broken", -1, 1);

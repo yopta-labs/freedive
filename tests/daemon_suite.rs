@@ -1516,6 +1516,9 @@ async fn priced_turns_persist_individual_costs_and_replayable_click_history() {
         })
         .await
         .unwrap();
+    assert!(history_rows[0].timestamp_ms < history_rows[1].timestamp_ms);
+    assert_eq!(history_rows[0].timestamp_ms, usage_rows[0].timestamp_ms);
+    assert_eq!(history_rows[1].timestamp_ms, usage_rows[1].timestamp_ms);
     assert_eq!(usage_rows[0].input_tokens, 1_000);
     assert_eq!(usage_rows[0].micro_usd, Some(4500));
     assert_eq!(usage_rows[1].input_tokens, 500);
