@@ -3357,10 +3357,14 @@ async fn desktop_chat_rejects_multiple_actions_against_one_screenshot() {
     profile.model = Some("openai/gpt-6-luna".into());
     let model = brain::build(&profile, None).unwrap();
     let server = tokio::spawn(async move {
-        let click = |id| chat_tool(id, "click", r#"{"target":{"point":{"x":0.2,"y":0.4}}}"#);
+        let click = |id, index| {
+            let mut delta = chat_tool(id, "click", r#"{"target":{"point":{"x":0.2,"y":0.4}}}"#);
+            delta["tool_calls"][0]["index"] = json!(index);
+            delta
+        };
         Request::read(&listener)
             .await
-            .chat(&[click("one"), click("two")], "tool_calls")
+            .chat(&[click("one", 0), click("two", 1)], "tool_calls")
             .await;
         let retry = Request::read(&listener).await;
         let body = retry.json();
