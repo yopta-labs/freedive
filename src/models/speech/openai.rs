@@ -35,9 +35,16 @@ const MIC_PRE_ROLL: usize = RATE / 10;
 const MIC_ONSET_RATIO: f32 = 2.25;
 pub(super) const MAX_SAMPLES: usize = RATE * 30;
 
-// Сразу после старта микрофона у короткой команды может не быть паузы перед первым звуком.
-fn pad_short_command(pcm: &mut Pcm) {
-    if pcm.is_empty() || pcm.len() > RATE {
+// Сразу после старта или возобновления микрофона первый звук «Стоп» может идти без паузы.
+fn pad_short_command(pcm: &mut Pcm, model: &str, language: Option<&str>) {
+    if pcm.is_empty()
+        || pcm.len() > RATE
+        || language != Some("ru")
+        || !matches!(
+            model.rsplit('/').next(),
+            Some("gpt-4o-mini-transcribe" | "gpt-4o-transcribe")
+        )
+    {
         return;
     }
     let existing = pcm
@@ -117,11 +124,8 @@ impl Transcriber {
     ) -> Result<String, ModelError> {
         let try_stream = self.streaming.load(Ordering::Relaxed);
         let language = super::transcription_language(&self.billing);
-        if controlled
-            && language == Some("ru")
-            && self.model.rsplit('/').next() == Some("gpt-4o-mini-transcribe")
-        {
-            pad_short_command(&mut pcm);
+        if controlled {
+            pad_short_command(&mut pcm, &self.model, language);
         }
         let send = async |stream| {
             let boundary = Uuid::new_v4().simple().to_string();
@@ -934,15 +938,36 @@ mod tests {
     #[test]
     fn short_command_padding_preserves_every_sample_and_never_touches_long_clips() {
         let samples = vec![0, 0, 100, -500, 300, 0];
-        let mut clip = samples.clone();
-        pad_short_command(&mut clip);
-        assert_eq!(clip.len(), MIC_PRE_ROLL + samples.len() - 2);
-        assert!(clip[..MIC_PRE_ROLL].iter().all(|&s| s == 0));
-        assert!(clip.ends_with(&samples));
-        for mut pcm in [clip, vec![1; RATE + 1], vec![]] {
-            let original = pcm.clone();
-            pad_short_command(&mut pcm);
-            assert_eq!(pcm, original);
+        for model in [
+            "gpt-4o-mini-transcribe",
+            "openai/gpt-4o-mini-transcribe",
+            "gpt-4o-transcribe",
+            "openai/gpt-4o-transcribe",
+        ] {
+            let mut clip = samples.clone();
+            pad_short_command(&mut clip, model, Some("ru"));
+            assert_eq!(clip.len(), MIC_PRE_ROLL + samples.len() - 2);
+            assert!(clip[..MIC_PRE_ROLL].iter().all(|&s| s == 0));
+            assert!(clip.ends_with(&samples));
+            for mut pcm in [clip, vec![1; RATE + 1], vec![]] {
+                let original = pcm.clone();
+                pad_short_command(&mut pcm, model, Some("ru"));
+                assert_eq!(pcm, original);
+            }
+        }
+    }
+
+    #[test]
+    fn short_command_padding_is_limited_to_russian_gpt_4o_transcription() {
+        for (model, language) in [
+            ("openai/gpt-4o-transcribe", Some("en")),
+            ("gpt-4o-mini-transcribe", None),
+            ("qwen/qwen-audio-3.1-asr-flash", Some("ru")),
+            ("whisper-1", Some("ru")),
+        ] {
+            let mut clip = vec![800; RATE / 2];
+            pad_short_command(&mut clip, model, language);
+            assert_eq!(clip, vec![800; RATE / 2]);
         }
     }
 
