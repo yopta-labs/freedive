@@ -81,7 +81,17 @@ impl Billing {
     }
 
     pub(in crate::models) fn settle_usage(&self, report: &Value) {
-        if self.0.is_some() {
+        if let Some(account) = &self.0 {
+            // Сумма из ответа RouterAI не участвует в проверке долларового лимита.
+            if account.route.endpoint.0.trim_end_matches('/') == "https://routerai.ru/api/v1"
+                && let Some(rub) = report["cost"]
+                    .as_f64()
+                    .or_else(|| report["cost"].as_str()?.parse::<f64>().ok())
+                && rub.is_finite()
+                && (0.0..u64::MAX as f64 / 1e6).contains(&rub)
+            {
+                account.meter.record_router_cost((rub * 1e6).round() as u64);
+            }
             let usage = UsageMeter::default();
             usage.record(report);
             self.settle(&usage.snapshot());
@@ -152,4 +162,46 @@ pub(in crate::models) fn gemini_usage(usage: &Value) -> Value {
     json!({"input_tokens":usage["promptTokenCount"], "input_tokens_details":input,
         "output_tokens":output,
         "output_tokens_details":details(usage.get("responseTokensDetails").unwrap_or(&usage["candidatesTokensDetails"]))})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{config::ProviderConfig, models::Catalog};
+
+    #[test]
+    fn router_reports_combine_speech_and_chat_without_changing_the_usd_budget() {
+        let meter = SessionMeter::new(None);
+        let pending = Arc::new(Mutex::new(()));
+        let bind = |url: &str| {
+            let provider = ProviderConfig {
+                kind: "openai-compat".into(),
+                endpoint: Some(url.into()),
+                model: Some("openai/gpt-6.1-terra".into()),
+                ..Default::default()
+            };
+            let route = Catalog::builtin()
+                .resolve_provider("router", &provider, CapabilityRole::Brain)
+                .unwrap();
+            Billing::new(&route, &meter, &pending)
+        };
+        bind("https://example.invalid/api/v1").settle_usage(&json!({"cost":10}));
+        let chat = bind("https://routerai.ru/api/v1");
+        for invalid in [
+            json!({}),
+            json!({"cost":-1}),
+            json!({"cost":"NaN"}),
+            json!({"cost":"inf"}),
+        ] {
+            chat.settle_usage(&invalid);
+        }
+        assert_eq!(meter.reported_router_microrub(), None);
+        let speech = chat.for_role(CapabilityRole::Speech);
+        speech.settle_usage(&json!({"cost":0.0141816181}));
+        chat.settle_usage(&json!({"cost":"0.3421307"}));
+        assert_eq!(meter.reported_router_microrub(), Some(356313));
+        assert_eq!(meter.known_micro_usd(), 0);
+        assert!(meter.has_unknown());
+        assert_eq!(SessionMeter::new(None).reported_router_microrub(), None);
+    }
 }

@@ -31,6 +31,14 @@ enum Model {
     RouterSol,
     #[serde(rename = "openai/gpt-5.6-luna")]
     RouterLuna,
+    #[serde(rename = "openai/gpt-6-luna")]
+    RouterLuna6,
+    #[serde(rename = "anthropic/claude-haiku-5.5")]
+    RouterHaiku,
+    #[serde(rename = "google/gemini-3.8-flash")]
+    RouterFlash,
+    #[serde(rename = "google/gemini-4-hydrogen")]
+    RouterHydrogen,
     #[serde(rename = "gpt-6.1-terra")]
     Terra,
     #[serde(rename = "gpt-realtime-2.1")]
@@ -97,10 +105,12 @@ impl CredentialsStore for SessionKey {
 }
 
 fn router_profile(model: &str) -> String {
-    let effort = if model == "openai/gpt-6.2-sol" {
-        "low"
-    } else {
-        "none"
+    let effort = match model {
+        "anthropic/claude-haiku-5.5" => "",
+        "openai/gpt-6.2-sol" | "google/gemini-3.8-flash" | "google/gemini-4-hydrogen" => {
+            "reasoning_effort = \"low\""
+        }
+        _ => "reasoning_effort = \"none\"",
     };
     format!(
         r#"
@@ -109,7 +119,7 @@ kind = "openai-compat"
 model = "{model}"
 endpoint = "{ROUTER_API}"
 thinking = true
-reasoning_effort = "{effort}"
+{effort}
 credential_name = "studio"
 [providers.stt]
 kind = "openai-transcribe"
@@ -130,27 +140,15 @@ fn profile(settings: Settings, base: AppConfig) -> Result<(AppConfig, SessionKey
     if settings.priority && !matches!(settings.model, Model::RouterTerra) {
         return Err(invalid());
     }
-    let mut secret = raw.trim();
-    if matches!(
-        settings.model,
-        Model::RouterTerra | Model::RouterSol | Model::RouterLuna
-    ) && let Some((name, value)) = secret.split_once('=')
-        && !name.is_empty()
-        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-        && value.trim().starts_with("sk-")
-    {
-        secret = value.trim();
-    }
-    let key = SessionKey(SecretValue::new(secret));
-    let bytes = key.0.expose().as_bytes();
-    if bytes.is_empty() || bytes.len() > 4096 || !bytes.iter().all(u8::is_ascii_graphic) {
-        return Err(invalid());
-    }
     // Имя модели выбирает фиксированный адрес. Внешний профиль не получает ключ.
     let providers = match settings.model {
         Model::RouterTerra => router_profile("openai/gpt-6.1-terra"),
         Model::RouterSol => router_profile("openai/gpt-6.2-sol"),
         Model::RouterLuna => router_profile("openai/gpt-5.6-luna"),
+        Model::RouterLuna6 => router_profile("openai/gpt-6-luna"),
+        Model::RouterHaiku => router_profile("anthropic/claude-haiku-5.5"),
+        Model::RouterFlash => router_profile("google/gemini-3.8-flash"),
+        Model::RouterHydrogen => router_profile("google/gemini-4-hydrogen"),
         Model::Terra => r#"
 [providers.terra]
 kind = "openai-responses"
@@ -193,14 +191,25 @@ speech = "passthrough"
     let mut app = AppConfig::from_toml_str(&format!(
         "version = 1\n{providers}\ndecide = \"local\"\nmotor = \"direct\"\nverify = \"os\"\n"
     ))?;
+    let mut secret = raw.trim();
+    if app.providers.contains_key("router")
+        && let Some((name, value)) = secret.split_once('=')
+        && !name.is_empty()
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        && value.trim().starts_with("sk-")
+    {
+        secret = value.trim();
+    }
+    let key = SessionKey(SecretValue::new(secret));
+    let bytes = key.0.expose().as_bytes();
+    if bytes.is_empty() || bytes.len() > 4096 || !bytes.iter().all(u8::is_ascii_graphic) {
+        return Err(invalid());
+    }
     app.privacy = base.privacy;
     app.policy = base.policy;
     app.control = base.control;
     app.control.speech_eot = None;
-    if matches!(
-        settings.model,
-        Model::RouterTerra | Model::RouterLuna | Model::RouterSol | Model::Terra
-    ) {
+    if app.providers.contains_key("stt") {
         app.control.model_timeout_secs.get_or_insert(120);
     }
     app.control.execution_mode = app.control.execution_mode.max(settings.mode);
@@ -698,6 +707,10 @@ mod tests {
             "openai/gpt-6.1-terra",
             "openai/gpt-6.2-sol",
             "openai/gpt-5.6-luna",
+            "openai/gpt-6-luna",
+            "anthropic/claude-haiku-5.5",
+            "google/gemini-3.8-flash",
+            "google/gemini-4-hydrogen",
         ] {
             let mut base = AppConfig::default();
             base.providers.insert(
@@ -737,11 +750,13 @@ mod tests {
             assert_eq!(app.providers["router"].kind, "openai-compat");
             assert_eq!(
                 app.providers["router"].reasoning_effort.as_deref(),
-                Some(if model == "openai/gpt-6.2-sol" {
-                    "low"
-                } else {
-                    "none"
-                })
+                match model {
+                    "anthropic/claude-haiku-5.5" => None,
+                    "openai/gpt-6.2-sol"
+                    | "google/gemini-3.8-flash"
+                    | "google/gemini-4-hydrogen" => Some("low"),
+                    _ => Some("none"),
+                }
             );
             assert_eq!(app.providers["router"].thinking, Some(true));
             assert!(!serde_json::to_string(&app).unwrap().contains(KEY));

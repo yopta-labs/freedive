@@ -1252,6 +1252,7 @@ pub type UsageSink = Arc<dyn Fn(UsageEvent) + Send + Sync>;
 #[derive(Default)]
 struct MeterState {
     known_micro_usd: u64,
+    reported_router_microrub: Option<u64>,
     has_unknown: bool,
     sink: Option<UsageSink>,
 }
@@ -1358,6 +1359,16 @@ impl SessionMeter {
 
     pub fn known_micro_usd(&self) -> u64 {
         self.state.lock().unwrap().known_micro_usd
+    }
+
+    pub(in crate::models) fn record_router_cost(&self, microrub: u64) {
+        let mut state = self.state.lock().unwrap();
+        let total = state.reported_router_microrub.get_or_insert(0);
+        *total = total.saturating_add(microrub);
+    }
+
+    pub(crate) fn reported_router_microrub(&self) -> Option<u64> {
+        self.state.lock().unwrap().reported_router_microrub
     }
 
     pub fn has_unknown(&self) -> bool {

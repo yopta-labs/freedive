@@ -32,6 +32,7 @@ pub use block::{ActionBlock, ActionBlockStep, BlockOutcome};
 pub use canvas::{AnnotationLayer, AnnotationLifecycle, AnnotationOwner};
 pub use claim::{ClaimError, DesktopClaim};
 pub use gate::Effect;
+pub(crate) use gate::identical as same_desktop_action;
 pub use hold::{
     HeldGroup, HeldInput, HeldInputState, HeldInputs, HeldKeys, HoldSpec, HoldState, Modifier,
 };
@@ -641,6 +642,8 @@ pub enum VoiceProgress {
         acted: bool,
         answered: bool,
         failure: Option<FailureDetail>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reported_router_microrub: Option<u64>,
     },
 }
 

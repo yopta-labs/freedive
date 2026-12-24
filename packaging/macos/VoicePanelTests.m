@@ -114,17 +114,26 @@ static void testPanel(void) {
     assert([panel.key.stringValue isEqual:fakeKey] && [panel.provider isEqual:@"RouterAI"]);
     assert([panel.descriptionLabel.stringValue containsString:@"дороже"]);
     panel.remember.state = NSControlStateValueOn;
-    [panel.model selectItemAtIndex:4];
+    NSArray *routerModels = @[@"openai/gpt-6-luna", @"anthropic/claude-haiku-5.5", @"google/gemini-3.8-flash", @"google/gemini-4-hydrogen"];
+    for (NSUInteger i = 0; i < routerModels.count; ++i) {
+        [panel.model selectItemAtIndex:4 + i];
+        [panel modelChanged];
+        assert([panel.model.selectedItem.representedObject[@"id"] isEqual:routerModels[i]]);
+        assert([panel.key.stringValue isEqual:fakeKey] && [panel.provider isEqual:@"RouterAI"]);
+        assert(!panel.startText.hidden && panel.remember.state == NSControlStateValueOn);
+        assert([panel.model.title sizeWithAttributes:@{NSFontAttributeName:panel.model.font}].width < panel.model.frame.size.width - 26);
+    }
+    [panel.model selectItemAtIndex:8];
     [panel modelChanged];
     assert(!panel.key.stringValue.length && [panel.provider isEqual:@"OpenAI"]);
     assert([panel.model.selectedItem.representedObject[@"id"] isEqual:@"gpt-6.1-terra"]);
     assert([keyPage(panel.provider).host isEqual:@"platform.openai.com"]);
     assert(panel.remember.state == NSControlStateValueOff);
     panel.key.stringValue = fakeKey;
-    [panel.model selectItemAtIndex:5];
+    [panel.model selectItemAtIndex:9];
     [panel modelChanged];
     assert([panel.key.stringValue isEqual:fakeKey] && [panel.provider isEqual:@"OpenAI"]);
-    [panel.model selectItemAtIndex:6];
+    [panel.model selectItemAtIndex:10];
     [panel modelChanged];
     assert(!panel.key.stringValue.length && [panel.privacy.stringValue containsString:@"Google"]);
     panel.key.stringValue = fakeKey;
@@ -165,6 +174,12 @@ static void testPanel(void) {
     [panel receive:@{@"type":@"action",@"name":@"scroll"}];
     [panel receive:@{@"type":@"outcome",@"outcome":@"completed",@"acted":@YES,@"answered":@NO}];
     assert([panel.history.string containsString:@"Прокрутка выполнена"]);
+    assert(panel.spend.hidden);
+    [panel receive:@{@"type":@"outcome",@"outcome":@"completed",@"acted":@YES,@"answered":@YES,@"reported_router_microrub":@88}];
+    assert(!panel.spend.hidden && [panel.spend.stringValue containsString:@"< 0,01 ₽"]);
+    [panel receive:@{@"type":@"outcome",@"outcome":@"completed",@"acted":@YES,@"answered":@YES,@"reported_router_microrub":@356313}];
+    assert([panel.spend.stringValue containsString:@"0,36 ₽"]);
+    assert(NSMaxX(panel.profile.frame) < NSMinX(panel.spend.frame));
     [panel receive:@{@"type":@"outcome",@"outcome":@"applied_unverified",@"acted":@YES,@"answered":@YES}];
     assert([panel.history.string containsString:@"Не все действия удалось подтвердить"]);
     [panel receive:@{@"type":@"outcome",@"outcome":@"failed",@"acted":@NO,@"answered":@YES,
@@ -183,7 +198,7 @@ static void testPanel(void) {
     assert([panel.state isEqual:@"paused"] && !panel.command.enabled);
     [panel close];
     waitUntil(^BOOL{ return !panel.active; });
-    assert(!panel.process && !panel.history.string.length && !panel.command.enabled);
+    assert(!panel.process && !panel.history.string.length && !panel.command.enabled && !panel.spend.stringValue.length);
     storedRouterKey = YES;
     FDPanelFixture *again = [[FDPanelFixture alloc] initWithFrame:window.contentView.bounds];
     [window.contentView addSubview:again];
@@ -199,8 +214,12 @@ static void testPanel(void) {
     [again startTyping];
     waitUntil(^BOOL{ return again.command.enabled && [again.state isEqual:@"ready"]; });
     assert(again.textOnly && again.level.hidden && !again.hasAudio);
-    [again close];
+    [again receive:@{@"type":@"outcome",@"outcome":@"completed",@"acted":@YES,@"answered":@YES,@"reported_router_microrub":@715123}];
+    [again stop];
     waitUntil(^BOOL{ return !again.active; });
+    assert([again.history.string containsString:@"0,72 ₽"] && again.spend.hidden);
+    [again close];
+    assert(!again.history.string.length);
     assert(again.model.indexOfSelectedItem == 0);
     [NSUserDefaults.standardUserDefaults setObject:@"gpt-6.1-terra" forKey:@"voiceModel"];
     FDPanelFixture *previous = [[FDPanelFixture alloc] initWithFrame:window.contentView.bounds];

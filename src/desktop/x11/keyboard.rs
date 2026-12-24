@@ -437,6 +437,7 @@ impl TemporaryKeys<'_> {
             return Ok(());
         }
         let current = Map::read(self.conn)?;
+        let mut pending = Vec::with_capacity(bindings.len());
         for &(sym, code) in bindings {
             if !current
                 .entries()
@@ -446,13 +447,26 @@ impl TemporaryKeys<'_> {
             }
             let mut row = vec![0; usize::from(self.width)];
             row[0] = sym;
-            self.conn
-                .change_keyboard_mapping(1, code, self.width, &row)?
-                .check()?;
+            pending.push(
+                self.conn
+                    .change_keyboard_mapping(1, code, self.width, &row)?,
+            );
             self.active.push((sym, code));
         }
+        // Запрашиваем карту после всей серии, без ожидания ответа между отдельными кодами.
+        let installed = Map::read(self.conn)?;
+        for request in pending {
+            request.check()?;
+        }
+        if bindings.iter().any(|&(sym, code)| {
+            !installed
+                .entries()
+                .any(|(c, row)| c == code && row[0] == sym)
+        }) {
+            return Err("X11 temporary keyboard mapping was not installed".into());
+        }
         // Chromium обновляет раскладку после MappingNotify асинхронно.
-        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
         Ok(())
     }
 
@@ -498,6 +512,9 @@ impl Drop for TemporaryKeys<'_> {
 
 pub(super) async fn type_text(conn: &RustConnection, root: Window, text: &str) -> XResult<()> {
     let focus = conn.get_input_focus()?.reply()?.focus;
+    if focus <= 1 || focus == root {
+        return Err("X11 text entry requires a focused window".into());
+    }
     let map = Map::read(conn)?;
     let available: Vec<_> = map
         .entries()
@@ -540,8 +557,15 @@ pub(super) async fn type_text(conn: &RustConnection, root: Window, text: &str) -
     while chars.peek().is_some() {
         let batch = TextBatch::plan(&mut chars, &available, lookup)?;
         temporary.install(&batch.temporary).await?;
-        for (code, shift, delta) in batch.strokes {
-            let gap = repeat_gap_ms(previous, code);
+        for (index, (code, shift, delta)) in batch.strokes.into_iter().enumerate() {
+            let gap = if (1..=4).contains(&index)
+                && batch.temporary.iter().any(|&(_, c)| c == code)
+                && previous != Some(code)
+            {
+                8
+            } else {
+                repeat_gap_ms(previous, code)
+            };
             if gap != 0 {
                 tokio::time::sleep(std::time::Duration::from_millis(gap)).await;
             }

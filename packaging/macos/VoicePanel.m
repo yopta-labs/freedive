@@ -10,6 +10,10 @@ static NSArray<NSDictionary *> *voiceProfiles(void) {
         @{@"provider":@"RouterAI", @"id":@"openai/gpt-6.2-sol", @"name":@"GPT-6.2 Sol"},
         @{@"provider":@"RouterAI", @"id":@"openai/gpt-5.6-luna", @"name":@"GPT-5.6 Luna"},
         @{@"provider":@"RouterAI", @"id":@"openai/gpt-6.1-terra", @"name":@"Terra Priority", @"priority":@YES},
+        @{@"provider":@"RouterAI", @"id":@"openai/gpt-6-luna", @"name":@"GPT-6 Luna"},
+        @{@"provider":@"RouterAI", @"id":@"anthropic/claude-haiku-5.5", @"name":@"Claude Haiku 5.5"},
+        @{@"provider":@"RouterAI", @"id":@"google/gemini-3.8-flash", @"name":@"Gemini 3.8 Flash"},
+        @{@"provider":@"RouterAI", @"id":@"google/gemini-4-hydrogen", @"name":@"Gemini 4 Hydrogen"},
         @{@"provider":@"OpenAI", @"id":@"gpt-6.1-terra", @"name":@"GPT-6.1 Terra"},
         @{@"provider":@"OpenAI", @"id":@"gpt-realtime-2.1", @"name":@"GPT-Realtime-2.1", @"live":@YES},
         @{@"provider":@"Google", @"id":@"gemini-4-live", @"name":@"Gemini 4 Live", @"live":@YES}
@@ -99,6 +103,7 @@ typedef NS_ENUM(NSInteger, FDMonitorState) {
 @property(nonatomic, copy) NSString *provider, *state;
 @property(nonatomic, strong) NSImageView *mic;
 @property(nonatomic, strong) NSTextField *heading, *detail, *descriptionLabel, *privacy, *profile, *logTitle, *empty;
+@property(nonatomic, strong) NSTextField *spend;
 @property(nonatomic, strong) NSButton *startButton, *pauseButton, *stopButton, *sendButton, *remember, *forget, *clear;
 @property(nonatomic, strong) NSPopUpButton *model, *mode;
 @property(nonatomic, strong) NSSecureTextField *key;
@@ -276,6 +281,9 @@ typedef NS_ENUM(NSInteger, FDMonitorState) {
     [form addSubview:self.remember];
     self.forget = button(form, @"Удалить ключ", NSMakeRect(415, 7, 145, 34), self, @selector(forgetKey));
     self.profile = label(self, @"", NSMakeRect(29, 391, 565, 25), 14, NSFontWeightMedium, secondary);
+    self.spend = label(self, @"", NSMakeRect(422, 391, 172, 25), 14, NSFontWeightMedium, secondary);
+    self.spend.alignment = NSTextAlignmentRight;
+    self.spend.toolTip = @"Сумма по полученным отчётам RouterAI за сеанс, включая распознавание речи. Запросы без отчёта не учтены.";
     self.targetLabel = label(self, @"Приложение", NSMakeRect(29, 355, 117, 23), 14, NSFontWeightMedium, primary);
     self.target = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(139, 350, 462, 33) pullsDown:NO];
     self.target.autoenablesItems = NO;
@@ -326,6 +334,7 @@ typedef NS_ENUM(NSInteger, FDMonitorState) {
     self.heading.frame = NSMakeRect(78, 471, active ? 287 : 228, 28);
     self.detail.frame = NSMakeRect(79, 441, active ? 288 : 227, 31);
     self.profile.hidden = self.stopButton.hidden = self.pauseButton.hidden = !active;
+    self.spend.hidden = !active || !self.spend.stringValue.length;
     self.stopButton.enabled = active && !self.stopping;
     NSString *hint = active ? @"Введите команду и нажмите Return" : @"Текстовые команды доступны во время сеанса";
     self.command.placeholderAttributedString = [[NSAttributedString alloc] initWithString:hint attributes:@{
@@ -391,7 +400,11 @@ typedef NS_ENUM(NSInteger, FDMonitorState) {
         self.descriptionLabel.stringValue = @"GPT-6.1 Terra с приоритетом на один сеанс. Тариф дороже обычного.";
         self.descriptionLabel.textColor = NSColor.labelColor;
     } else if ([self.model.selectedItem.representedObject[@"id"] isEqual:@"openai/gpt-5.6-luna"]) {
-        self.descriptionLabel.stringValue = @"Для простых команд. Для рисования рекомендуем GPT-6.1 Terra.";
+        self.descriptionLabel.stringValue = @"Быстрые команды и работа с формами. Для рисунков попробуйте Terra.";
+    } else if ([self.model.selectedItem.representedObject[@"id"] isEqual:@"openai/gpt-6-luna"]) {
+        self.descriptionLabel.stringValue = @"Низкая цена запроса. Для важных действий включите подтверждение.";
+    } else if ([self.model.selectedItem.representedObject[@"id"] isEqual:@"google/gemini-4-hydrogen"]) {
+        self.descriptionLabel.stringValue = @"Может дольше обдумывать шаги. Для голоса нужен только ключ RouterAI.";
     } else {
         self.descriptionLabel.stringValue = @"Русская речь · GPT-4o mini Transcribe · Ответ текстом";
     }
@@ -548,6 +561,18 @@ typedef NS_ENUM(NSInteger, FDMonitorState) {
 }
 
 - (void)outcome:(NSDictionary *)event {
+    NSNumber *amount = event[@"reported_router_microrub"];
+    if ([self.provider isEqual:@"RouterAI"] && [amount isKindOfClass:NSNumber.class] && amount.doubleValue >= 0) {
+        NSNumberFormatter *rub = [[NSNumberFormatter alloc] init];
+        rub.locale = [NSLocale localeWithLocaleIdentifier:@"ru_RU"];
+        rub.numberStyle = NSNumberFormatterDecimalStyle;
+        rub.minimumFractionDigits = rub.maximumFractionDigits = 2;
+        NSString *sum = amount.doubleValue > 0 && amount.doubleValue < 10000
+            ? @"< 0,01" : [rub stringFromNumber:@(amount.doubleValue / 1000000.0)];
+        self.spend.stringValue = [NSString stringWithFormat:@"За сеанс  %@ ₽", sum];
+        self.spend.hidden = NO;
+        self.profile.frame = NSMakeRect(29, 391, 387, 25);
+    }
     NSString *status = event[@"outcome"];
     BOOL answered = [event[@"answered"] boolValue];
     BOOL acted = [event[@"acted"] boolValue];
@@ -660,6 +685,8 @@ typedef NS_ENUM(NSInteger, FDMonitorState) {
         [self modelChanged];
     }
     self.command.stringValue = @"";
+    if (self.spend.stringValue.length) [self append:self.spend.stringValue from:@"По отчётам RouterAI"];
+    self.spend.stringValue = @"";
     if (problem.length) [self report:problem];
     [self updateKey];
     [self layoutSession:NO];
@@ -787,6 +814,8 @@ typedef NS_ENUM(NSInteger, FDMonitorState) {
     self.receivedState = self.stopping = self.reported = NO;
     NSUInteger attempt = ++self.attempt;
     [self clearHistory];
+    self.spend.stringValue = @"";
+    self.profile.frame = NSMakeRect(29, 391, 565, 25);
     [self updateProfile:modeIDs()[self.mode.indexOfSelectedItem]];
     [self layoutSession:YES];
     [self showState:@"starting" detail:nil];
@@ -875,6 +904,7 @@ typedef NS_ENUM(NSInteger, FDMonitorState) {
 }
 
 - (void)close {
+    self.spend.stringValue = @"";
     [self stop];
     self.key.stringValue = self.command.stringValue = @"";
     [self clearHistory];

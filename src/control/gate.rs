@@ -211,7 +211,7 @@ impl RepeatGuard {
     }
 }
 
-fn identical(a: &Update, b: &Update) -> bool {
+pub(crate) fn identical(a: &Update, b: &Update) -> bool {
     match (a, b) {
         (
             Update::Ready(Action::Click {

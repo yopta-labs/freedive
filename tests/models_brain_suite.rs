@@ -2063,8 +2063,11 @@ async fn live_brain_accepts_one_genuine_interruption_and_rejects_invalid_pcm() {
     server.await.unwrap();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn live_flushes_an_in_flight_jpeg_before_audio_end_and_binds_actions_to_sent_frame() {
+    // Удерживаем время Tokio при ожидании сокета, чтобы кадр 72 не успел попасть в отправку до EOF.
+    let (release, hold) = std::sync::mpsc::channel::<()>();
+    let guard = tokio::task::spawn_blocking(move || hold.recv_timeout(Duration::from_secs(10)));
     let listener = bind().await;
     let live = brain::build(&live_profile(&listener), Some("live-test")).unwrap();
     let server = tokio::spawn(async move {
@@ -2072,7 +2075,11 @@ async fn live_flushes_an_in_flight_jpeg_before_audio_end_and_binds_actions_to_se
         let audio = receive(&mut ws).await;
         assert!(audio["realtimeInput"]["audio"].is_object());
         let frame = receive(&mut ws).await;
-        assert_eq!(frame["realtimeInput"]["video"]["mimeType"], "image/jpeg");
+        let video = &frame["realtimeInput"]["video"];
+        assert_eq!(video["mimeType"], "image/jpeg");
+        let data = STANDARD.decode(video["data"].as_str().unwrap()).unwrap();
+        let image = image::load_from_memory_with_format(&data, image::ImageFormat::Jpeg).unwrap();
+        assert_eq!((image.width(), image.height()), (600, 450));
         assert_eq!(
             receive(&mut ws).await["realtimeInput"]["audioStreamEnd"],
             true
@@ -2102,6 +2109,8 @@ async fn live_flushes_an_in_flight_jpeg_before_audio_end_and_binds_actions_to_se
     );
     assert_eq!(events[2], BrainEvent::Finished);
     server.await.unwrap();
+    drop(release);
+    let _ = guard.await.unwrap();
 }
 
 #[tokio::test]
@@ -3300,6 +3309,190 @@ async fn only_the_requested_success_kind_can_finish_a_single_action() {
         .await;
         assert_eq!(events.len(), if finish { 2 } else { 3 }, "{name}");
         assert_eq!(events.last(), Some(&BrainEvent::Finished));
+        server.await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn desktop_chat_stops_a_second_click_on_a_disappearing_control() {
+    use freedive::{control::Evidence, models::Verdict};
+
+    let listener = bind().await;
+    let mut profile = profile(&listener, "openai-compat");
+    profile.model = Some("openai/gpt-6-luna".into());
+    let model = brain::build(&profile, None).unwrap();
+    let server = tokio::spawn(async move {
+        let click = |id, x| {
+            chat_tool(
+                id,
+                "click",
+                &json!({"target":{"point":{"x":x,"y":0.73}}}).to_string(),
+            )
+        };
+        Request::read(&listener)
+            .await
+            .chat(&[click("save", 0.713)], "tool_calls")
+            .await;
+        let after_click = Request::read(&listener).await;
+        let body = after_click.json();
+        let message = body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["tool_call_id"] == "save")
+            .unwrap();
+        let payload: Value = serde_json::from_str(message["content"].as_str().unwrap()).unwrap();
+        assert_eq!(payload["status"], "step_confirmed");
+        assert!(
+            payload["guidance"]
+                .as_str()
+                .unwrap()
+                .contains("remaining steps")
+        );
+        after_click
+            .chat(&[click("repeat", 0.714)], "tool_calls")
+            .await;
+        let next = Request::read(&listener).await;
+        let body = next.json();
+        let messages = body["messages"].as_array().unwrap();
+        let tool = messages
+            .iter()
+            .find(|m| m["tool_call_id"] == "repeat")
+            .unwrap();
+        let payload: Value = serde_json::from_str(tool["content"].as_str().unwrap()).unwrap();
+        assert_eq!(payload["code"], "DUPLICATE_CLICK");
+        assert_eq!(payload["executed"], false);
+        assert_eq!(
+            body.to_string().matches("data:image/jpeg;base64,").count(),
+            1
+        );
+        next.chat(&[click("next", 0.34)], "tool_calls").await;
+        let next = Request::read(&listener).await;
+        next.chat(&[json!({"content":"checked"})], "stop").await;
+    });
+    let confirmed = |id| {
+        feedback(
+            id,
+            ResultMsg::Verified(Evidence {
+                observation_id: 2,
+                verdict: Verdict::Confirmed {
+                    reason: "Region changed".into(),
+                },
+                elapsed: Duration::ZERO,
+            }),
+        )
+    };
+    let events = run(
+        &*model,
+        vec![
+            frame(1, 64, 64),
+            BrainInput::Text("save and continue".into()),
+            frame(2, 64, 64),
+            confirmed("save"),
+            confirmed("next"),
+        ],
+    )
+    .await;
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, BrainEvent::Update { .. }))
+            .count(),
+        2
+    );
+    assert_eq!(events.last(), Some(&BrainEvent::Finished));
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn desktop_chat_reports_inconclusive_clicks_with_a_fresh_screen() {
+    use freedive::{control::Evidence, models::Verdict};
+
+    for (result, status) in [
+        (
+            ResultMsg::Verified(Evidence {
+                observation_id: 2,
+                verdict: Verdict::Uncertain {
+                    reason: "Change outside the target".into(),
+                },
+                elapsed: Duration::ZERO,
+            }),
+            "unconfirmed",
+        ),
+        (
+            ResultMsg::Verified(Evidence {
+                observation_id: 2,
+                verdict: Verdict::Contradicted {
+                    reason: "Wrong target".into(),
+                },
+                elapsed: Duration::ZERO,
+            }),
+            "unconfirmed",
+        ),
+        (
+            ResultMsg::AppliedUnverified {
+                receipt: freedive::desktop::Receipt {
+                    observation_id: 2,
+                    started_at: Instant::now(),
+                    completed_at: Instant::now(),
+                },
+                reason: "Capture failed".into(),
+            },
+            "applied_unverified",
+        ),
+    ] {
+        let listener = bind().await;
+        let mut p = profile(&listener, "openai-compat");
+        p.model = Some("openai/gpt-6.1-terra".into());
+        let model = brain::build(&p, None).unwrap();
+        let server = tokio::spawn(async move {
+            let first = Request::read(&listener).await;
+            let args = json!({"target":{"point":{"x":0.71,"y":0.51}},"finish_on_success":true});
+            first
+                .chat(&[chat_tool("t", "click", &args.to_string())], "tool_calls")
+                .await;
+            let next = Request::read(&listener).await;
+            let body = next.json();
+            let messages = body["messages"].as_array().unwrap();
+            let tool = messages.iter().find(|m| m["tool_call_id"] == "t").unwrap();
+            let payload: Value = serde_json::from_str(tool["content"].as_str().unwrap()).unwrap();
+            assert_eq!(payload["status"], status);
+            assert_eq!(payload["observation_id"], 2);
+            if status == "unconfirmed" {
+                assert!(payload["verdict"].is_object());
+                assert!(
+                    payload["guidance"]
+                        .as_str()
+                        .unwrap()
+                        .contains("Never repeat")
+                );
+            } else {
+                assert_eq!(payload["retryable"], false);
+                assert!(
+                    payload["guidance"]
+                        .as_str()
+                        .unwrap()
+                        .contains("Do not retry")
+                );
+            }
+            assert_eq!(
+                body.to_string().matches("data:image/jpeg;base64,").count(),
+                1
+            );
+            next.chat(&[json!({"content":"needs review"})], "stop")
+                .await;
+        });
+        let events = run(
+            &*model,
+            vec![
+                frame(1, 64, 64),
+                BrainInput::Text("save".into()),
+                frame(2, 64, 64),
+                feedback("t", result),
+            ],
+        )
+        .await;
+        assert!(events.contains(&BrainEvent::TextDelta("needs review".into())));
         server.await.unwrap();
     }
 }

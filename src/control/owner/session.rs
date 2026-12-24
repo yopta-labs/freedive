@@ -797,6 +797,11 @@ impl Owner {
                         acted: self.command_acted,
                         answered: !t.answer.trim().is_empty(),
                         failure: self.report.failure,
+                        reported_router_microrub: self
+                            .runtime
+                            .session_meter
+                            .as_ref()
+                            .and_then(|meter| meter.reported_router_microrub()),
                     }));
             }
             if !matches!(

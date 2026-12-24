@@ -19,7 +19,7 @@ use super::{
 use crate::{
     config::{EpochSnapshot, ProviderCacheConfig},
     context::BudgetAction,
-    control::{Evidence, ResultMsg},
+    control::{Evidence, ResultMsg, Update},
     models::{
         Brain, BrainEvent, BrainInput, CapabilityRole, Ctx, Input, ModelError, Output,
         ProfileConfig, Verdict,
@@ -284,9 +284,20 @@ pub(in crate::models) struct Settings {
 
 impl Settings {
     pub(in crate::models) fn desktop_chat(&self) -> bool {
-        self.model
-            .as_deref()
-            .is_some_and(|id| id.starts_with("openai/gpt-6.") || id == "openai/gpt-5.6-luna")
+        self.model.as_deref().is_some_and(|id| {
+            id.starts_with("openai/gpt-6.")
+                || matches!(
+                    id,
+                    "openai/gpt-5.6-luna"
+                        | "openai/gpt-6-luna"
+                        | "anthropic/claude-haiku-5.5"
+                        | "google/gemini-3.8-flash"
+                        | "google/gemini-4-hydrogen"
+                        | "deepseek/deepseek-v4.1-flash-1214"
+                        | "qwen/qwen4-35b-a3b"
+                        | "qwen/qwen3.6-flash"
+                )
+        })
     }
 }
 
@@ -384,7 +395,7 @@ fn live_context(live: &LiveContext, item: &BrainInput) -> Option<String> {
     }
     for task in &live.tasks {
         lines.push(format!(
-            "Task outcome: {}",
+            "Action feedback: {}",
             json!({
                 "effect":task.effect, "dispatch":task.dispatch,
                 "verification":task.verification, "refusal":task.refusal,
@@ -545,11 +556,35 @@ impl Transcript {
         self.completed = self.messages.len();
     }
 
+    fn last_sent_click(&self, item: &BrainInput, cfg: &Settings) -> Option<Update> {
+        let [call] = self.pending.as_slice() else {
+            return None;
+        };
+        if call.name != "click"
+            || !cfg.desktop_chat()
+            || !matches!(
+                item,
+                BrainInput::ToolResult {
+                    result: ResultMsg::Verified(_)
+                        | ResultMsg::Executed { .. }
+                        | ResultMsg::AppliedUnverified { .. },
+                    ..
+                }
+            )
+        {
+            return None;
+        }
+        tools::checked(cfg.motor, &call.name, call.args().ok()?, true)
+            .ok()
+            .map(|(action, _)| action)
+    }
+
     fn tool_results(
         &mut self,
         codec: &impl Codec,
         id: &str,
         result: &ResultMsg,
+        desktop_chat: bool,
     ) -> Result<AfterTools, ModelError> {
         let next = self
             .pending
@@ -568,7 +603,38 @@ impl Transcript {
                         })
                     )
             );
-        let answer = codec.answer(next, &result.wire_payload());
+        let mut payload = result.wire_payload();
+        if desktop_chat {
+            match result {
+                ResultMsg::Verified(Evidence {
+                    verdict: Verdict::Confirmed { .. },
+                    ..
+                }) => {
+                    payload["status"] = json!("step_confirmed");
+                    if next.name == "click" && !finish {
+                        payload["guidance"] = json!(
+                            "Only this click is confirmed. Compare the new screen with every part of the objective. Opening a form or record does not apply the requested changes. Complete any remaining steps before reporting success."
+                        );
+                    }
+                }
+                ResultMsg::Verified(Evidence {
+                    verdict: Verdict::Uncertain { .. } | Verdict::Contradicted { .. },
+                    ..
+                }) => {
+                    payload["status"] = json!("unconfirmed");
+                    payload["guidance"] = json!(
+                        "Check the new screenshot against the objective. If the last click clearly missed and the action is still pending, locate the correct control and click its center. Never repeat a possible submission or other side effect. If the result is unclear, say what remains unconfirmed. Only report success for a visible result."
+                    );
+                }
+                ResultMsg::AppliedUnverified { .. } => {
+                    payload["guidance"] = json!(
+                        "Input was sent but the result could not be observed. Do not retry or claim success. Explain what needs checking."
+                    );
+                }
+                _ => {}
+            }
+        }
+        let answer = codec.answer(next, &payload);
         if self.results.len() + 1 < self.pending.len() {
             self.results.push(answer);
             return Ok(AfterTools::Pending);
@@ -727,6 +793,9 @@ impl<C: Codec> Client<C> {
     ) -> Result<(), ModelError> {
         let config = &self.config;
         let mut recovery = Recovery::default();
+        let last_click = C::CHAT
+            .then(|| history.last_sent_click(item, config))
+            .flatten();
         let (calls, updates, finish_rule, text) = loop {
             let reply = match self
                 .complete(ctx, history, recovery.attempts() > 0, &turn, events)
@@ -764,6 +833,27 @@ impl<C: Codec> Client<C> {
                 config.blocks,
                 config.still,
             ) {
+                Ok((updates, _))
+                    if last_click.as_ref().is_some_and(|last| {
+                        updates
+                            .iter()
+                            .any(|next| crate::control::same_desktop_action(last, next))
+                    }) =>
+                {
+                    recovery.retry(ModelError::Protocol(
+                        "Duplicate click after desktop input".into(),
+                    ))?;
+                    let feedback = json!({
+                        "status":"skipped","code":"DUPLICATE_CLICK","executed":false,
+                        "reason":"The previous click was already sent here. No new actions were executed. Check the latest screenshot. Do not repeat a submission. If a distinct second click is necessary, inspect the target first."
+                    });
+                    let answers = reply
+                        .calls
+                        .iter()
+                        .map(|call| self.codec.answer(call, &feedback))
+                        .collect();
+                    turn.items.extend(self.codec.answers(answers));
+                }
                 Ok((updates, finish)) => break (reply.calls, updates, finish, reply.text),
                 Err(batch) => {
                     // A malformed export may contain a path. Never echo or persist
@@ -892,7 +982,12 @@ impl<C: Codec> Brain for Client<C> {
                     BrainInput::ToolResult {
                         ref command_id,
                         ref result,
-                    } => match history.tool_results(&client.codec, command_id, result)? {
+                    } => match history.tool_results(
+                        &client.codec,
+                        command_id,
+                        result,
+                        C::CHAT && client.config.desktop_chat(),
+                    )? {
                         AfterTools::Pending => {
                             history.stage(&item, "");
                             continue;
