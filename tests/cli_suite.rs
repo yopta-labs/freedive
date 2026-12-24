@@ -2202,28 +2202,23 @@ fn invalid_config_is_rejected_before_initialization_on_every_command() {
 #[cfg(target_os = "linux")]
 #[test]
 fn mcp_without_a_display_allows_discovery_and_refuses_desktop_actions() {
-    use std::{io::Write, process::Stdio};
-    let mut child = Command::new(BIN)
+    let home = tempfile::tempdir().unwrap();
+    let mut command = Command::new(BIN);
+    command
         .arg("mcp")
+        .env("HOME", home.path())
+        .env("XDG_RUNTIME_DIR", home.path())
         .env_remove("DISPLAY")
         .env_remove("WAYLAND_DISPLAY")
-        .env_remove("FREEDIVE_SESSION")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child.stdin.take().unwrap().write_all(br#"{"jsonrpc":"2.0","id":1,"method":"initialize"}
+        .env_remove("FREEDIVE_SESSION");
+    let (status, stderr, frames) = serve_mcp(
+        command,
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize"}
 {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"desktop_observe"}}
 {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"desktop_act","arguments":{"action":"clear"}}}
-"#).unwrap();
-    let result = child.wait_with_output().unwrap();
-    assert!(result.status.success());
-    let frames: Vec<serde_json::Value> = String::from_utf8(result.stdout)
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
+"#,
+    );
+    assert!(status.success(), "{stderr}");
     assert_eq!(frames.len(), 3);
     assert_eq!(frames[0]["result"]["serverInfo"]["name"], "freedive");
     for frame in &frames[1..] {
@@ -2317,9 +2312,12 @@ async fn configured_monitor_is_used_and_piped_failures_survive_eof_and_quit() {
 async fn quit_exits_while_the_input_pipe_is_still_open() {
     use std::process::Stdio;
     use tokio::io::AsyncWriteExt;
+    let home = tempfile::tempdir().unwrap();
     let mut child = tokio::process::Command::new(BIN)
         .args(["run", "--headless", "--text-only"])
         .kill_on_drop(true)
+        .env("HOME", home.path())
+        .env("XDG_RUNTIME_DIR", home.path())
         .env_remove("DISPLAY")
         .env_remove("WAYLAND_DISPLAY")
         .env_remove("FREEDIVE_SESSION")

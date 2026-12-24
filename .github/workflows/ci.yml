@@ -88,9 +88,9 @@ jobs:
         run: |
           set -euo pipefail
           test "$(rustc -vV | sed -n 's/^host: //p')" = "$RELEASE_TARGET"
-          features=()
-          if [[ "$RUNNER_OS" == Linux ]]; then features=(--features wayland); fi
-          cargo build --release --locked --bin freedive "${features[@]}"
+          set -- --release --locked --bin freedive
+          if [[ "$RUNNER_OS" == Linux ]]; then set -- "$@" --features wayland; fi
+          cargo build "$@"
           version=$(awk -F '"' '/^version *=/ {print $2;exit}' Cargo.toml)
           test "$(target/release/freedive --version)" = "freedive $version"
           mkdir dist
