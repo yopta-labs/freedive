@@ -640,7 +640,7 @@ impl Transcript {
                     payload["status"] = json!("step_confirmed");
                     if next.name == "click" && !finish {
                         payload["guidance"] = json!(
-                            "Only this click is confirmed. Opening a record does not change it. Check its identifier and each requested value on the new screen. Complete any remaining steps before saving or reporting success."
+                            "Only this click is confirmed. Opening a record does not change it. Check its identifier and each requested value on the new screen. If the requested text field now has focus, use the text tool immediately. Complete any remaining steps before saving or reporting success."
                         );
                     }
                 }
@@ -650,7 +650,7 @@ impl Transcript {
                 }) => {
                     payload["status"] = json!("unconfirmed");
                     payload["guidance"] = json!(
-                        "Check the new screenshot against the objective. If the last click clearly missed and the action is still pending, locate the correct control and click its center. Never repeat a possible submission or other side effect. If the result is unclear, say what remains unconfirmed. Only report success for a visible result."
+                        "Check the new screenshot against the objective. A click inside an already focused field can leave the screen unchanged. If you see the intended field focused, use the text tool now. If a click clearly missed, locate the correct control. Never repeat a possible submission or other side effect. If the result is unclear, say what remains unconfirmed. Only report success for a visible result."
                     );
                 }
                 ResultMsg::AppliedUnverified { .. } => {
@@ -876,7 +876,7 @@ impl<C: Codec> Client<C> {
                     }) {
                         (
                             "DUPLICATE_CLICK",
-                            "The previous click was already sent here. No new actions were executed. Check the latest screenshot. Do not repeat a submission. If a distinct second click is necessary, inspect the target first.",
+                            "The previous click was already sent here. No new actions were executed. If the intended field is focused, use the text tool. Do not shift the click slightly or repeat a submission. If a distinct second click is necessary, inspect the target first.",
                         )
                     } else {
                         break (reply.calls, updates, finish, reply.text);

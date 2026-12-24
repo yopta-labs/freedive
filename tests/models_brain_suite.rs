@@ -3421,6 +3421,7 @@ async fn desktop_chat_stops_a_second_click_on_a_disappearing_control() {
             .unwrap();
         let payload: Value = serde_json::from_str(message["content"].as_str().unwrap()).unwrap();
         assert_eq!(payload["status"], "step_confirmed");
+        assert!(payload["guidance"].as_str().unwrap().contains("text tool"));
         assert!(
             payload["guidance"]
                 .as_str()
@@ -3439,6 +3440,7 @@ async fn desktop_chat_stops_a_second_click_on_a_disappearing_control() {
             .unwrap();
         let payload: Value = serde_json::from_str(tool["content"].as_str().unwrap()).unwrap();
         assert_eq!(payload["code"], "DUPLICATE_CLICK");
+        assert!(payload["reason"].as_str().unwrap().contains("text tool"));
         assert_eq!(payload["executed"], false);
         assert_eq!(
             body.to_string().matches("data:image/jpeg;base64,").count(),
@@ -3538,6 +3540,7 @@ async fn desktop_chat_reports_inconclusive_clicks_with_a_fresh_screen() {
             assert_eq!(payload["observation_id"], 2);
             if status == "unconfirmed" {
                 assert!(payload["verdict"].is_object());
+                assert!(payload["guidance"].as_str().unwrap().contains("text tool"));
                 assert!(
                     payload["guidance"]
                         .as_str()

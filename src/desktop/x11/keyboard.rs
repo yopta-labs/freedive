@@ -88,18 +88,45 @@ fn char_symbol(ch: char) -> u32 {
     }
 }
 
+// X11's legacy Cyrillic block is in KOI order, not Unicode order.
+const CYRILLIC: &str = concat!(
+    "ђѓёєѕіїјљњћќґўџ№ЂЃЁЄЅІЇЈЉЊЋЌҐЎЏ",
+    "юабцдефгхийклмнопярстужвьызшэщчъ",
+    "ЮАБЦДЕФГХИЙКЛМНОПЯРСТУЖВЬЫЗШЭЩЧЪ"
+);
+
 pub(crate) fn symbol_char(sym: u32) -> Option<char> {
-    // X11's legacy Cyrillic block is in KOI order, not Unicode order.
-    const CYRILLIC: &str = concat!(
-        "ђѓёєѕіїјљњћќґўџ№ЂЃЁЄЅІЇЈЉЊЋЌҐЎЏ",
-        "юабцдефгхийклмнопярстужвьызшэщчъ",
-        "ЮАБЦДЕФГХИЙКЛМНОПЯРСТУЖВЬЫЗШЭЩЧЪ"
-    );
     match sym {
         0x20..=0x7e | 0xa0..=0xff | 0x01000000..=0x0110ffff => char::from_u32(sym & 0x00ffffff),
         0x06a1..=0x06ff => CYRILLIC.chars().nth((sym - 0x06a1) as usize),
         _ => None,
     }
+}
+
+fn temporary_binding(ch: char, caps: bool) -> XResult<(u32, bool)> {
+    if ch.is_ascii_alphabetic() {
+        return Ok((
+            u32::from(ch.to_ascii_lowercase()),
+            ch.is_ascii_uppercase() ^ caps,
+        ));
+    }
+    // У однобуквенных Unicode-привязок Shift не всегда отменяет Caps Lock.
+    if caps && ch.is_lowercase() {
+        if let Some(i) = CYRILLIC.chars().position(|c| c == ch) {
+            return Ok((0x06a1 + i as u32, true));
+        }
+        if matches!(ch, 'à'..='ö' | 'ø'..='þ') {
+            return Ok((char_symbol(ch), true));
+        }
+        if ch.to_uppercase().ne([ch]) {
+            return Err("Turn off Caps Lock before typing this character on X11".into());
+        }
+    }
+    // X11 автоматически заменяет заглавную букву Latin-1 в первом уровне на строчную.
+    if matches!(ch, 'À'..='Ö' | 'Ø'..='Þ') {
+        return Ok((u32::from(ch) + 32, !caps));
+    }
+    Ok((char_symbol(ch), false))
 }
 
 pub(crate) fn enable_xkb(conn: &RustConnection) -> bool {
@@ -470,6 +497,7 @@ impl TextBatch {
     fn plan(
         text: &mut std::iter::Peekable<std::str::Chars<'_>>,
         available: &[u8],
+        caps: bool,
         lookup: impl Fn(char) -> Option<Stroke>,
     ) -> XResult<Self> {
         let mut batch = Self::default();
@@ -477,7 +505,7 @@ impl TextBatch {
             let stroke = if let Some(stroke) = lookup(ch) {
                 stroke
             } else {
-                let sym = char_symbol(ch);
+                let (sym, shift) = temporary_binding(ch, caps)?;
                 let code = if let Some((_, code)) = batch.temporary.iter().find(|(s, _)| *s == sym)
                 {
                     *code
@@ -489,7 +517,7 @@ impl TextBatch {
                 } else {
                     break;
                 };
-                (code, false, 0)
+                (code, shift, 0)
             };
             batch.strokes.push(stroke);
             text.next();
@@ -657,10 +685,19 @@ pub(super) async fn type_text(conn: &RustConnection, root: Window, text: &str) -
             delta,
         ))
     };
+    if initial.caps {
+        for ch in text.chars().filter(|ch| ch.is_lowercase()) {
+            if let Err(error) = temporary_binding(ch, true)
+                && lookup(ch).is_none()
+            {
+                return Err(error);
+            }
+        }
+    }
     let mut previous = None;
     let mut chars = text.chars().peekable();
     while chars.peek().is_some() {
-        let batch = TextBatch::plan(&mut chars, &available, lookup)?;
+        let batch = TextBatch::plan(&mut chars, &available, initial.caps, lookup)?;
         temporary.install(&batch.temporary).await?;
         for (index, (code, shift, delta)) in batch.strokes.into_iter().enumerate() {
             let gap = if (1..=4).contains(&index)
@@ -836,7 +873,7 @@ mod tests {
     fn prepares_distinct_unicode_keys_before_emitting_the_first_stroke() {
         let mut text = "Маяк!я".chars().peekable();
         let lookup = |ch| (ch == '!').then_some((10, true, 0));
-        let batch = TextBatch::plan(&mut text, &[248, 230, 222, 219], lookup).unwrap();
+        let batch = TextBatch::plan(&mut text, &[248, 230, 222, 219], false, lookup).unwrap();
         assert_eq!(
             batch.temporary,
             "Маяк"
@@ -860,13 +897,51 @@ mod tests {
     }
 
     #[test]
+    fn caps_lock_uses_shift_on_case_aware_temporary_keys() {
+        let mut text = "МаякЁё".chars().peekable();
+        let batch =
+            TextBatch::plan(&mut text, &[248, 230, 222, 219, 217, 202], true, |_| None).unwrap();
+        for ((ch, (sym, code)), (key, shift, delta)) in
+            "МаякЁё".chars().zip(batch.temporary).zip(batch.strokes)
+        {
+            assert_eq!(symbol_char(sym), Some(ch));
+            assert_eq!(key, code);
+            assert_eq!(shift, ch.is_lowercase());
+            assert_eq!(delta, 0);
+            if shift {
+                assert!((0x06a1..=0x06ff).contains(&sym));
+            }
+        }
+        assert_eq!(temporary_binding('é', true).unwrap(), (0xe9, true));
+        assert_eq!(temporary_binding('É', false).unwrap(), (0xe9, true));
+        assert_eq!(temporary_binding('É', true).unwrap(), (0xe9, false));
+        assert!(temporary_binding('δ', true).is_err());
+        assert!(temporary_binding('δ', false).is_ok());
+        assert!(temporary_binding('書', true).is_ok());
+    }
+
+    #[test]
+    fn temporary_latin_letters_share_one_key_regardless_of_caps_lock() {
+        for caps in [false, true] {
+            let mut text = "aAa".chars().peekable();
+            let batch = TextBatch::plan(&mut text, &[248], caps, |_| None).unwrap();
+            assert_eq!(batch.temporary, [(u32::from('a'), 248)]);
+            assert_eq!(
+                batch.strokes,
+                [(248, caps, 0), (248, !caps, 0), (248, caps, 0)]
+            );
+            assert_eq!(text.next(), None);
+        }
+    }
+
+    #[test]
     fn exhausted_spare_codes_split_without_skipping_or_duplicating_a_letter() {
         let mut text = "Дом".chars().peekable();
-        let first = TextBatch::plan(&mut text, &[248, 230], |_| None).unwrap();
+        let first = TextBatch::plan(&mut text, &[248, 230], false, |_| None).unwrap();
         assert_eq!(first.strokes.len(), 2);
         assert_eq!(text.peek(), Some(&'м'));
-        assert!(TextBatch::plan(&mut text, &[], |_| None).is_err());
-        let last = TextBatch::plan(&mut text, &[248, 230], |_| None).unwrap();
+        assert!(TextBatch::plan(&mut text, &[], false, |_| None).is_err());
+        let last = TextBatch::plan(&mut text, &[248, 230], false, |_| None).unwrap();
         assert_eq!(last.temporary, [(char_symbol('м'), 248)]);
         assert_eq!(text.next(), None);
     }
