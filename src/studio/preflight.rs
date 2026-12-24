@@ -8,6 +8,7 @@ use std::time::Duration;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("{}", self.code())]
 pub(crate) enum AccessError {
+    NoDisplay,
     Capture,
     Post,
     Monitor,
@@ -16,6 +17,7 @@ pub(crate) enum AccessError {
 impl AccessError {
     pub(super) fn code(self) -> &'static str {
         match self {
+            Self::NoDisplay => "no_display",
             Self::Capture => "permission_capture",
             Self::Post => "permission_post",
             Self::Monitor => "permission_monitor",
@@ -65,7 +67,9 @@ async fn verify(
 pub(crate) async fn desktop(
     app: &AppConfig,
 ) -> Result<std::sync::Arc<dyn DesktopBackend>, AccessError> {
-    let desktop = freedive::desktop::MacDesktop::new().map_err(|_| AccessError::Capture)?;
+    let desktop = freedive::desktop::MacDesktop::when_active()
+        .map_err(|_| AccessError::Capture)?
+        .ok_or(AccessError::NoDisplay)?;
     let monitor = desktop.clone();
     verify(&desktop, app, move || monitor.prepare_input_monitor()).await?;
     let panel = unsafe { libc::getppid() };
@@ -82,6 +86,7 @@ mod tests {
 
     #[test]
     fn permission_errors_distinguish_the_missing_capability() {
+        assert_eq!(AccessError::NoDisplay.code(), "no_display");
         let all = FakeDesktop::new().capabilities();
         let mut caps = all;
         caps.input_injection = false;

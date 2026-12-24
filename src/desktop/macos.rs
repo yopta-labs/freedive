@@ -193,14 +193,24 @@ impl MacDesktop {
     }
 
     pub fn new() -> Result<Self, DesktopError> {
-        Ok(Self {
+        Ok(Self::with_screens(screens()?))
+    }
+
+    /// При спящем дисплее Quartz может вернуть пустой список без ошибки.
+    pub fn when_active() -> Result<Option<Self>, DesktopError> {
+        let active = screen::active_screens()?;
+        Ok((!active.is_empty()).then(|| Self::with_screens(active)))
+    }
+
+    fn with_screens(active: Vec<Screen>) -> Self {
+        Self {
             controller_pid: None,
             capabilities: Self::initial_capabilities(),
             core: Arc::default(),
-            screens: Arc::new(RwLock::new(screens()?)),
+            screens: Arc::new(RwLock::new(active)),
             input: Arc::default(),
             prepared_monitor: Arc::default(),
-        })
+        }
     }
 
     pub fn with_controller(mut self, pid: u32) -> Self {

@@ -106,6 +106,7 @@ static void testPanel(void) {
     [NSUserDefaults.standardUserDefaults removeObjectForKey:@"voiceModel"];
     [NSUserDefaults.standardUserDefaults setObject:@"retired-model" forKey:@"voiceTranscription"];
     FDPanelFixture *panel = [[FDPanelFixture alloc] initWithFrame:window.contentView.bounds];
+    assert([problemText(@"no_display") containsString:@"Включите дисплей"]);
     assert([normalizedKey(@" KEY_NAME=sk-fake ", @"RouterAI") isEqual:@"sk-fake"]);
     assert([normalizedKey(@"KEY_NAME=sk-fake", @"Google") isEqual:@"KEY_NAME=sk-fake"]);
     assert([normalizedKey(@"KEY_NAME=sk-fake\nEXTRA=sk-second", @"RouterAI") containsString:@"\n"]);

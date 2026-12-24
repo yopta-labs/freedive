@@ -89,6 +89,16 @@ fn layout(screens: &mut [Screen], horizontal: bool) {
 }
 
 pub(crate) fn screens() -> Result<Vec<Screen>, DesktopError> {
+    let active = active_screens()?;
+    if active.is_empty() {
+        return Err(DesktopError::Unavailable(
+            "CGGetActiveDisplayList (empty)".into(),
+        ));
+    }
+    Ok(active)
+}
+
+pub(super) fn active_screens() -> Result<Vec<Screen>, DesktopError> {
     let mut screens = Vec::new();
     for id in CGDisplay::active_displays()
         .map_err(|e| DesktopError::Unavailable(format!("CGGetActiveDisplayList ({e})")))?
@@ -114,11 +124,6 @@ pub(crate) fn screens() -> Result<Vec<Screen>, DesktopError> {
                 height: (points.size.height * scale).round() as u32,
             },
         });
-    }
-    if screens.is_empty() {
-        return Err(DesktopError::Unavailable(
-            "CGGetActiveDisplayList (empty)".into(),
-        ));
     }
     layout(&mut screens, true);
     layout(&mut screens, false);

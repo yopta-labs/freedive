@@ -260,6 +260,23 @@ fn without_desktop(command: &Command) -> bool {
     )
 }
 
+#[cfg(target_os = "macos")]
+fn optional_mac_desktop(
+    active: Option<desktop::MacDesktop>,
+    claim: &mut Option<DesktopClaim>,
+) -> Arc<dyn DesktopBackend> {
+    match active {
+        Some(desktop) => Arc::new(desktop),
+        None => {
+            *claim = None;
+            eprintln!(
+                "No active display. Restart the session after waking the Mac to enable desktop actions."
+            );
+            Arc::new(headless::NoDisplay)
+        }
+    }
+}
+
 struct DesktopRuntime {
     desktop: Arc<dyn DesktopBackend>,
     models: ModelBundle,
@@ -285,6 +302,8 @@ async fn launch(
     } else {
         None
     };
+    #[cfg(target_os = "macos")]
+    let mut claim = claim;
     let root = default_config_dir().ok_or("Home directory unavailable")?;
     let store = EnvFileStore::new(root.join("env"));
     let mcp = matches!(command, Command::Mcp { .. });
@@ -326,10 +345,12 @@ async fn launch(
             linux_desktop(command, &app.control)?
         };
         #[cfg(target_os = "macos")]
-        let native = if matches!(command, Command::Studio) {
-            studio::preflight::desktop(&app).await?
-        } else {
-            desktop::platform_desktop()?
+        let native = match command {
+            Command::Studio => studio::preflight::desktop(&app).await?,
+            Command::Mcp { .. } | Command::Run { headless: true, .. } => {
+                optional_mac_desktop(desktop::MacDesktop::when_active()?, &mut claim)
+            }
+            _ => desktop::platform_desktop()?,
         };
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         let native = desktop::platform_desktop()?;
@@ -1687,6 +1708,33 @@ fn main() -> ExitCode {
             code.into()
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn sleeping_mac_keeps_discovery_without_capture_or_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut claim = Some(DesktopClaim::try_acquire(dir.path()).unwrap());
+    let backend = optional_mac_desktop(None, &mut claim);
+    assert!(claim.is_none());
+    let _next_session = DesktopClaim::try_acquire(dir.path()).unwrap();
+    let caps = backend.capabilities();
+    assert!(!caps.capture && !caps.input_injection && !caps.physical_input_monitoring);
+    let request = desktop::CaptureRequest::default();
+    assert!(matches!(
+        backend.observe(request).await,
+        Err(desktop::DesktopError::Unavailable(_))
+    ));
+    assert!(matches!(
+        backend
+            .apply(
+                0,
+                desktop::Primitive::Text("test".into()),
+                Default::default()
+            )
+            .await,
+        Err(desktop::DesktopError::Unavailable(_))
+    ));
 }
 
 #[test]
