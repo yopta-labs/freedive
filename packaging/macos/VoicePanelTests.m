@@ -195,6 +195,22 @@ static void testPanel(void) {
     [panel receive:@{@"type":@"action",@"name":@"scroll"}];
     [panel receive:@{@"type":@"outcome",@"outcome":@"completed",@"acted":@YES,@"answered":@NO}];
     assert([panel.history.string containsString:@"Прокрутка выполнена"]);
+    for (NSString *step in @[@"click", @"inspect", @"wait", @"inspect"]) {
+        [panel receive:@{@"type":@"action", @"name":step}];
+    }
+    [panel receive:@{@"type":@"text", @"text":@"Заказ отмечен "}];
+    [panel receive:@{@"type":@"text", @"text":@"как собранный."}];
+    [panel receive:@{@"type":@"outcome", @"outcome":@"completed", @"acted":@YES, @"answered":@YES}];
+    assert([panel.history.string containsString:@"Шаги   щелчок → осмотр → ожидание → осмотр\n\nМодель   Заказ отмечен как собранный."]);
+    [panel receive:@{@"type":@"action", @"name":@"text", @"text":fakeKey}];
+    [panel receive:@{@"type":@"action", @"name":fakeKey}];
+    assert([panel.history.string hasSuffix:@"Шаги   ввод текста"] && ![panel.history.string containsString:fakeKey]);
+    [panel clearHistory];
+    [panel receive:@{@"type":@"action", @"name":@"sequence"}];
+    assert([panel.history.string isEqual:@"Шаги   серия действий"]);
+    [panel receive:@{@"type":@"outcome", @"outcome":@"completed", @"acted":@YES, @"answered":@YES}];
+    [panel receive:@{@"type":@"action", @"name":@"wait"}];
+    assert([panel.history.string hasSuffix:@"\n\nШаги   ожидание"]);
     assert(panel.spend.hidden);
     [panel receive:@{@"type":@"spend",@"reported_router_microrub":@88}];
     assert(!panel.spend.hidden && [panel.spend.stringValue containsString:@"< 0,01 ₽"]);

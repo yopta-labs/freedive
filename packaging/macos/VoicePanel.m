@@ -92,7 +92,8 @@ typedef NS_ENUM(NSInteger, FDMonitorState) {
 @interface FDVoicePanel () <NSMenuDelegate>
 @property(nonatomic, readwrite) BOOL active;
 @property(nonatomic, strong) dispatch_queue_t credentialQueue;
-@property(nonatomic) BOOL stopping, receivedState, streaming, reported;
+@property(nonatomic) BOOL stopping, receivedState, reported;
+@property(nonatomic, copy) NSString *openLine;
 @property(nonatomic) BOOL textOnly, hasAudio, awaitingFocus;
 @property(nonatomic) BOOL targetChosen;
 @property(nonatomic) FDMonitorState monitorState;
@@ -490,7 +491,7 @@ typedef NS_ENUM(NSInteger, FDMonitorState) {
 
 - (void)clearHistory {
     self.history.string = @"";
-    self.streaming = NO;
+    self.openLine = nil;
     self.reported = NO;
     [self updateLog];
 }
@@ -498,15 +499,18 @@ typedef NS_ENUM(NSInteger, FDMonitorState) {
 - (void)append:(NSString *)text from:(NSString *)author {
     if (!text.length) return;
     NSTextStorage *log = self.history.textStorage;
-    BOOL delta = [author isEqual:@"FreeDive"];
+    BOOL step = [author isEqual:@"Шаги"];
+    BOOL grouped = step || [author isEqual:@"Модель"];
     BOOL error = [author isEqual:@"Система"];
     [log beginEditing];
-    if (!delta || !self.streaming) {
+    if (![self.openLine isEqual:author]) {
         NSString *prefix = [NSString stringWithFormat:@"%@%@   ", log.length ? @"\n\n" : @"", author];
         [log appendAttributedString:[[NSAttributedString alloc] initWithString:prefix attributes:@{
             NSFontAttributeName:[NSFont systemFontOfSize:14 weight:NSFontWeightSemibold],
             NSForegroundColorAttributeName:error ? NSColor.systemRedColor : NSColor.labelColor
         }]];
+    } else if (step) {
+        text = [@" → " stringByAppendingString:text];
     }
     [log appendAttributedString:[[NSAttributedString alloc] initWithString:text attributes:@{
         NSFontAttributeName:[NSFont systemFontOfSize:14], NSForegroundColorAttributeName:NSColor.labelColor
@@ -516,7 +520,7 @@ typedef NS_ENUM(NSInteger, FDMonitorState) {
         [log deleteCharactersInRange:cutoff];
     }
     [log endEditing];
-    self.streaming = delta;
+    self.openLine = grouped ? author : nil;
     [self updateLog];
     [self.history scrollRangeToVisible:NSMakeRange(log.length, 0)];
 }
@@ -580,7 +584,7 @@ typedef NS_ENUM(NSInteger, FDMonitorState) {
     } else if (paused && self.monitorState == FDMonitorRestored) {
         self.detail.stringValue = @"Мониторинг восстановлен";
     }
-    if (![state isEqual:@"running"]) self.streaming = NO;
+    if (![state isEqual:@"running"]) self.openLine = nil;
     if (self.window.keyWindow) NSAccessibilityPostNotification(self.heading, NSAccessibilityValueChangedNotification);
 }
 
@@ -605,6 +609,7 @@ typedef NS_ENUM(NSInteger, FDMonitorState) {
 }
 
 - (void)outcome:(NSDictionary *)event {
+    self.openLine = nil;
     NSString *status = event[@"outcome"];
     BOOL answered = [event[@"answered"] boolValue];
     BOOL acted = [event[@"acted"] boolValue];
@@ -627,20 +632,24 @@ typedef NS_ENUM(NSInteger, FDMonitorState) {
 }
 
 - (void)action:(NSString *)name {
+    if (![name isKindOfClass:NSString.class]) return;
     NSArray *messages = @{
-        @"click":@[@"Нажимаю", @"Нажатие выполнено."],
-        @"text":@[@"Ввожу текст", @"Текст отправлен в приложение."],
-        @"key":@[@"Нажимаю клавиши", @"Нажатия клавиш отправлены."],
-        @"move":@[@"Перемещаю курсор", @"Курсор перемещён."],
-        @"scroll":@[@"Прокручиваю", @"Прокрутка выполнена."],
-        @"drag":@[@"Перетаскиваю", @"Перетаскивание выполнено."],
-        @"guide":@[@"Показываю на экране", @"Разметка обновлена."],
-        @"native":@[@"Перехожу в приложение", @"Команда отправлена приложению."],
-        @"inspect":@[@"Проверяю экран", @"Экран проверен."],
-        @"wait":@[@"Жду изменения", @"Ожидание завершено."]
+        @"click":@[@"Нажимаю", @"Нажатие выполнено.", @"щелчок"],
+        @"text":@[@"Ввожу текст", @"Текст отправлен в приложение.", @"ввод текста"],
+        @"key":@[@"Нажимаю клавиши", @"Нажатия клавиш отправлены.", @"клавиши"],
+        @"move":@[@"Перемещаю курсор", @"Курсор перемещён.", @"движение курсора"],
+        @"scroll":@[@"Прокручиваю", @"Прокрутка выполнена.", @"прокрутка"],
+        @"drag":@[@"Перетаскиваю", @"Перетаскивание выполнено.", @"перетаскивание"],
+        @"guide":@[@"Показываю на экране", @"Разметка обновлена.", @"разметка"],
+        @"native":@[@"Передаю команду", @"Команда отправлена приложению.", @"команда приложению"],
+        @"inspect":@[@"Проверяю экран", @"Экран проверен.", @"осмотр"],
+        @"wait":@[@"Жду изменения", @"Ожидание завершено.", @"ожидание"],
+        @"sequence":@[@"Выполняю серию действий", @"Серия действий завершена.", @"серия действий"]
     }[name];
+    if (!messages) return;
     self.lastAction = messages[1];
-    if (messages && [self.state isEqual:@"running"]) self.heading.stringValue = messages[0];
+    [self append:messages[2] from:@"Шаги"];
+    if ([self.state isEqual:@"running"]) self.heading.stringValue = messages[0];
 }
 
 - (void)receive:(NSDictionary *)event {
@@ -698,7 +707,7 @@ typedef NS_ENUM(NSInteger, FDMonitorState) {
         [self append:event[@"text"] from:@"Вы"];
         if ([self.state isEqual:@"listening"]) [self showState:@"listening" detail:nil];
     } else if ([type isEqual:@"text"]) {
-        [self append:event[@"text"] from:@"FreeDive"];
+        [self append:event[@"text"] from:@"Модель"];
     } else if ([type isEqual:@"error"]) {
         self.reported = ![event[@"code"] isEqual:@"blocked"] && ![event[@"code"] isEqual:@"session"];
         [self report:problemText(event[@"code"])];
