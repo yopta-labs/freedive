@@ -1041,18 +1041,35 @@ mod router_tests {
 
     #[test]
     fn routerai_audio_uses_multipart_without_stream_and_does_not_change_other_gateways() {
-        let model = "openai/gpt-4o-mini-transcribe";
         let api = url::Url::parse("https://routerai.ru/api/v1").unwrap();
         let other = url::Url::parse("https://example.org/api/v1").unwrap();
-        let form = multipart(
-            "boundary",
-            model,
-            Some("ru"),
-            &[0; 320],
-            supports_streaming(&api, model),
-        );
-        assert!(!String::from_utf8_lossy(&form).contains("name=\"stream\""));
-        assert!(supports_streaming(&other, model));
+        for model in [
+            "openai/gpt-4o-mini-transcribe",
+            "openai/gpt-4o-transcribe",
+            "qwen/qwen-audio-3.1-asr-flash",
+        ] {
+            let form = multipart(
+                "boundary",
+                model,
+                Some("ru"),
+                &[0; 320],
+                supports_streaming(&api, model),
+            );
+            let body = String::from_utf8_lossy(&form);
+            assert!(
+                body.contains(&format!("name=\"model\"\r\n\r\n{model}\r\n")),
+                "{model}"
+            );
+            assert!(body.contains("name=\"language\"\r\n\r\nru\r\n"), "{model}");
+            assert!(
+                body.contains(
+                    "name=\"file\"; filename=\"audio.wav\"\r\nContent-Type: audio/wav\r\n\r\nRIFF"
+                ),
+                "{model}"
+            );
+            assert!(!body.contains("name=\"stream\""), "{model}");
+            assert!(supports_streaming(&other, model), "{model}");
+        }
         assert!(!supports_streaming(&other, "whisper-1"));
     }
 }

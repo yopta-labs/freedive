@@ -51,6 +51,31 @@ enum Model {
     Gemini,
 }
 
+enum TranscriptionModel {
+    Mini,
+    Full,
+    Qwen,
+}
+
+impl TranscriptionModel {
+    fn id(&self) -> &'static str {
+        match self {
+            Self::Mini => "openai/gpt-4o-mini-transcribe",
+            Self::Full => "openai/gpt-4o-transcribe",
+            Self::Qwen => "qwen/qwen-audio-3.1-asr-flash",
+        }
+    }
+
+    fn selected<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<Self>, D::Error> {
+        let id = String::deserialize(input)?;
+        [Self::Mini, Self::Full, Self::Qwen]
+            .into_iter()
+            .find(|model| model.id() == id)
+            .map(Some)
+            .ok_or_else(|| serde::de::Error::custom("Invalid transcription model"))
+    }
+}
+
 #[derive(Deserialize)]
 enum Start {
     #[serde(rename = "start")]
@@ -63,6 +88,8 @@ struct Settings {
     #[serde(rename = "type")]
     _start: Start,
     model: Model,
+    #[serde(default, deserialize_with = "TranscriptionModel::selected")]
+    transcription_model: Option<TranscriptionModel>,
     mode: ExecutionMode,
     key: String,
     #[serde(default)]
@@ -109,6 +136,7 @@ impl CredentialsStore for SessionKey {
 }
 
 fn router_profile(model: &str) -> String {
+    let speech = TranscriptionModel::Mini.id();
     let effort = match model {
         "anthropic/claude-haiku-5.5" => "",
         "openai/gpt-6.2-sol"
@@ -129,7 +157,7 @@ thinking = true
 credential_name = "studio"
 [providers.stt]
 kind = "openai-transcribe"
-model = "openai/gpt-4o-mini-transcribe"
+model = "{speech}"
 endpoint = "{ROUTER_API}"
 transcription_language = "ru"
 timeout_secs = 15
@@ -204,8 +232,15 @@ speech = "passthrough"
     let mut app = AppConfig::from_toml_str(&format!(
         "version = 1\n{providers}\ndecide = \"local\"\nmotor = \"direct\"\nverify = \"os\"\n"
     ))?;
+    let router = app.providers.contains_key("router");
+    if let Some(selected) = settings.transcription_model {
+        if !router || settings.text_only {
+            return Err(invalid());
+        }
+        app.providers.get_mut("stt").ok_or_else(invalid)?.model = Some(selected.id().to_owned());
+    }
     let mut secret = raw.trim();
-    if app.providers.contains_key("router")
+    if router
         && let Some((name, value)) = secret.split_once('=')
         && !name.is_empty()
         && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
@@ -627,6 +662,81 @@ mod tests {
             let mut start = settings(model);
             start.priority = true;
             assert!(profile(start, AppConfig::default()).is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn routerai_transcription_selection_preserves_the_brain_and_speech_transport() {
+        let model = "openai/gpt-6-luna";
+        for (selection, priority) in [
+            (None, false),
+            (Some("openai/gpt-4o-mini-transcribe"), true),
+            (Some("openai/gpt-4o-transcribe"), false),
+            (Some("qwen/qwen-audio-3.1-asr-flash"), true),
+        ] {
+            let mut input = json!({
+                "type":"start", "model":model, "key":KEY, "mode":"standard", "priority":priority
+            });
+            if let Some(id) = selection {
+                input["transcription_model"] = json!(id);
+            }
+            let start = serde_json::from_value::<Settings>(input).unwrap();
+            let (app, store) = profile(start, AppConfig::default()).unwrap();
+            let routes = RoutePlan::resolve(&app, &Catalog::builtin()).unwrap();
+            let (BrainPlan::Remote(brain), SpeechPlan::Remote(speech)) =
+                (&routes.brain, &routes.speech)
+            else {
+                panic!()
+            };
+            assert_eq!(brain.model.as_deref(), Some(model));
+            assert_eq!(
+                app.providers["router"].service_tier,
+                priority.then_some(freedive::config::ServiceTier::Priority)
+            );
+            assert_eq!(
+                speech.model.as_deref(),
+                Some(selection.unwrap_or("openai/gpt-4o-mini-transcribe"))
+            );
+            assert_eq!(speech.endpoint.0, ROUTER_API);
+            assert_eq!(speech.transcription_language.as_deref(), Some("ru"));
+            assert_eq!(speech.timeout_secs, 15);
+            assert_eq!(speech.tariff, None);
+            let stt = &app.providers[&speech.provider_name];
+            assert_eq!(stt.kind, "openai-transcribe");
+            assert_eq!(stt.service_tier, None);
+            assert_eq!(store.resolve(stt).unwrap().0.unwrap().expose(), KEY);
+            let models = build_models_for_app(&app, &store).unwrap();
+            assert!(models.capabilities.speech_input && !models.capabilities.brain_audio_input);
+        }
+    }
+
+    #[test]
+    fn transcription_selection_requires_routerai_voice_and_an_exact_model_id() {
+        for (model, text_only) in [
+            ("openai/gpt-6-luna", true),
+            ("gpt-6.1-terra", false),
+            ("gpt-realtime-2.1", false),
+            ("gemini-4-live", false),
+        ] {
+            let mut start = settings(model);
+            start.text_only = text_only;
+            start.transcription_model = Some(TranscriptionModel::Mini);
+            assert!(profile(start, AppConfig::default()).is_err());
+        }
+        for invalid in [
+            json!("openai/gpt-6-luna"),
+            json!("gpt-4o-transcribe"),
+            json!("qwen/qwen-audio-3.1-asr-flash "),
+            json!({"openai/gpt-4o-transcribe":null}),
+            Value::Null,
+        ] {
+            assert!(
+                serde_json::from_value::<Settings>(json!({
+                    "type":"start", "model":"openai/gpt-6-luna", "key":KEY,
+                    "mode":"standard", "transcription_model":invalid
+                }))
+                .is_err()
+            );
         }
     }
 

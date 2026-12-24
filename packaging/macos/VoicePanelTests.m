@@ -53,9 +53,11 @@ static void studio(void) {
     assert([first[@"type"] isEqual:@"start"] && [first[@"key"] isEqual:fakeKey]);
     assert([first[@"mode"] isEqual:@"step_confirm"]);
     if ([first[@"text_only"] boolValue]) {
+        assert(!first[@"transcription_model"]);
         assert([first[@"priority"] boolValue]);
         assert([(@[@"openai/gpt-6.1-terra", @"openai/gpt-6-luna", @"openai/gpt-5.6-luna"]) containsObject:first[@"model"]]);
     } else {
+        assert([first[@"transcription_model"] isEqual:@"qwen/qwen-audio-3.1-asr-flash"]);
         assert(![first[@"priority"] boolValue] && [first[@"model"] isEqual:@"openai/gpt-6.1-terra"]);
     }
     assert(![NSProcessInfo.processInfo.environment.allValues containsObject:fakeKey]);
@@ -102,6 +104,7 @@ static void testPanel(void) {
         styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
     window.releasedWhenClosed = NO;
     [NSUserDefaults.standardUserDefaults removeObjectForKey:@"voiceModel"];
+    [NSUserDefaults.standardUserDefaults setObject:@"retired-model" forKey:@"voiceTranscription"];
     FDPanelFixture *panel = [[FDPanelFixture alloc] initWithFrame:window.contentView.bounds];
     assert([normalizedKey(@" KEY_NAME=sk-fake ", @"RouterAI") isEqual:@"sk-fake"]);
     assert([normalizedKey(@"KEY_NAME=sk-fake", @"Google") isEqual:@"KEY_NAME=sk-fake"]);
@@ -113,7 +116,14 @@ static void testPanel(void) {
     assert([panel.privacy.stringValue containsString:@"RouterAI"]);
     assert([panel.key.placeholderAttributedString.string containsString:@"RouterAI"]);
     assert(!panel.active && !panel.command.enabled && !panel.settings.hidden);
-    assert([panel.provider isEqual:@"RouterAI"] && [panel.descriptionLabel.stringValue containsString:@"Transcribe"]);
+    assert([panel.provider isEqual:@"RouterAI"] && !panel.transcription.hidden && panel.fixedTranscription.hidden);
+    assert([panel.transcription.selectedItem.representedObject isEqual:@"openai/gpt-4o-mini-transcribe"]);
+    assert(panel.transcription.numberOfItems == 3);
+    assert([[panel.transcription itemAtIndex:1].representedObject isEqual:@"openai/gpt-4o-transcribe"]);
+    for (NSMenuItem *choice in panel.transcription.itemArray) {
+        assert([choice.title sizeWithAttributes:@{NSFontAttributeName:panel.transcription.font}].width < panel.transcription.frame.size.width - 26);
+    }
+    [panel.transcription selectItemAtIndex:2];
     assert(panel.remember.state == NSControlStateValueOff);
     __block void (^pending)(NSString *);
     panel.prepare = ^(void (^done)(NSString *)) { pending = done; };
@@ -133,17 +143,22 @@ static void testPanel(void) {
         assert([panel.descriptionLabel.stringValue containsString:@"дороже"] == [profile[@"priority"] boolValue]);
     }
     chooseModel(panel, @"gpt-6.1-terra", NO);
+    assert(panel.transcription.hidden && !panel.fixedTranscription.hidden);
+    assert([panel.fixedTranscription.stringValue isEqual:@"GPT-4o mini Transcribe"]);
     assert(!panel.key.stringValue.length && [panel.provider isEqual:@"OpenAI"]);
     assert([panel.model.selectedItem.representedObject[@"id"] isEqual:@"gpt-6.1-terra"]);
     assert([keyPage(panel.provider).host isEqual:@"platform.openai.com"]);
     assert(panel.remember.state == NSControlStateValueOff);
     panel.key.stringValue = fakeKey;
     chooseModel(panel, @"gpt-realtime-2.1", NO);
+    assert(panel.transcription.hidden && [panel.fixedTranscription.stringValue containsString:@"сама модель"]);
     assert([panel.key.stringValue isEqual:fakeKey] && [panel.provider isEqual:@"OpenAI"]);
     chooseModel(panel, @"gemini-4-live", NO);
+    assert(panel.transcription.hidden && !panel.fixedTranscription.hidden);
     assert(!panel.key.stringValue.length && [panel.privacy.stringValue containsString:@"Google"]);
     panel.key.stringValue = fakeKey;
     chooseModel(panel, @"openai/gpt-6.1-terra", NO);
+    assert(!panel.transcription.hidden && panel.transcription.indexOfSelectedItem == 2);
     assert(!panel.key.stringValue.length && [panel.provider isEqual:@"RouterAI"]);
     [panel.mode selectItemAtIndex:1];
     panel.key.stringValue = fakeKey;
@@ -209,12 +224,14 @@ static void testPanel(void) {
     FDPanelFixture *again = [[FDPanelFixture alloc] initWithFrame:window.contentView.bounds];
     [window.contentView addSubview:again];
     assert([again.provider isEqual:@"RouterAI"] && !again.forget.hidden);
+    assert(again.transcription.indexOfSelectedItem == 2);
     assert(!again.key.stringValue.length && [again.key.placeholderAttributedString.string containsString:@"сохранён"]);
     again.prepare = ^(void (^done)(NSString *)) { done(nil); };
     [again start];
     waitUntil(^BOOL{ return again.command.enabled; });
     [again close];
     waitUntil(^BOOL{ return !again.active; });
+    [again.transcription selectItemAtIndex:1];
     for (NSString *modelID in @[@"openai/gpt-6.1-terra", @"openai/gpt-6-luna", @"openai/gpt-5.6-luna"]) {
         chooseModel(again, modelID, YES);
         [again startTyping];
@@ -229,6 +246,8 @@ static void testPanel(void) {
         assert([again.model.selectedItem.representedObject[@"id"] isEqual:modelID]);
         assert(![again.model.selectedItem.representedObject[@"priority"] boolValue]);
     }
+    assert([[NSUserDefaults.standardUserDefaults stringForKey:@"voiceTranscription"] isEqual:@"qwen/qwen-audio-3.1-asr-flash"]);
+    [NSUserDefaults.standardUserDefaults removeObjectForKey:@"voiceTranscription"];
     [NSUserDefaults.standardUserDefaults setObject:@"gpt-6.1-terra" forKey:@"voiceModel"];
     FDPanelFixture *previous = [[FDPanelFixture alloc] initWithFrame:window.contentView.bounds];
     assert([previous.provider isEqual:@"OpenAI"] && previous.forget.hidden);

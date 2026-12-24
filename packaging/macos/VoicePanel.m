@@ -110,7 +110,8 @@ typedef NS_ENUM(NSInteger, FDMonitorState) {
 @property(nonatomic, strong) NSTextField *spend;
 @property(nonatomic) unsigned long long reportedSpend;
 @property(nonatomic, strong) NSButton *startButton, *pauseButton, *stopButton, *sendButton, *remember, *forget, *clear;
-@property(nonatomic, strong) NSPopUpButton *model, *mode;
+@property(nonatomic, strong) NSPopUpButton *model, *mode, *transcription;
+@property(nonatomic, strong) NSTextField *fixedTranscription;
 @property(nonatomic, strong) NSSecureTextField *key;
 @property(nonatomic, strong) NSTextField *command;
 @property(nonatomic, strong) NSBox *settings;
@@ -243,7 +244,7 @@ typedef NS_ENUM(NSInteger, FDMonitorState) {
     self.stopButton.bezelColor = NSColor.systemRedColor;
     self.stopButton.accessibilityLabel = @"Остановить голосовой сеанс";
 
-    NSBox *box = self.settings = [[NSBox alloc] initWithFrame:NSMakeRect(26, 244, 572, 183)];
+    NSBox *box = self.settings = [[NSBox alloc] initWithFrame:NSMakeRect(26, 209, 572, 218)];
     box.boxType = NSBoxCustom;
     box.borderWidth = 1;
     box.borderColor = NSColor.separatorColor;
@@ -253,9 +254,9 @@ typedef NS_ENUM(NSInteger, FDMonitorState) {
     box.contentViewMargins = NSZeroSize;
     [self addSubview:box];
     NSView *form = box.contentView;
-    label(form, @"Провайдер и модель", NSMakeRect(18, 147, 200, 21), 14, NSFontWeightSemibold, primary);
-    label(form, @"Управление", NSMakeRect(338, 147, 190, 21), 14, NSFontWeightSemibold, primary);
-    self.model = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(14, 111, 303, 33) pullsDown:NO];
+    label(form, @"Провайдер и модель", NSMakeRect(18, 182, 200, 21), 14, NSFontWeightSemibold, primary);
+    label(form, @"Управление", NSMakeRect(338, 182, 190, 21), 14, NSFontWeightSemibold, primary);
+    self.model = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(14, 146, 303, 33) pullsDown:NO];
     NSString *saved = [NSUserDefaults.standardUserDefaults stringForKey:@"voiceModel"];
     for (NSDictionary *profile in voiceProfiles()) {
         [self.model addItemWithTitle:[NSString stringWithFormat:@"%@   ·   %@", profile[@"provider"], profile[@"name"]]];
@@ -264,7 +265,7 @@ typedef NS_ENUM(NSInteger, FDMonitorState) {
     }
     self.model.accessibilityLabel = @"Провайдер и модель";
     [form addSubview:self.model];
-    self.mode = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(334, 111, 223, 33) pullsDown:NO];
+    self.mode = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(334, 146, 223, 33) pullsDown:NO];
     for (NSString *mode in modeIDs()) [self.mode addItemWithTitle:modeTitle(mode)];
     self.mode.accessibilityLabel = @"Управление";
     self.mode.toolTip = @"Для важных действий выберите «С подтверждением» и сверяйте выбранную строку перед нажатием.";
@@ -274,7 +275,23 @@ typedef NS_ENUM(NSInteger, FDMonitorState) {
     [self.mode selectItemAtIndex:mode == NSNotFound ? 0 : (NSInteger)mode];
     self.model.target = self;
     self.model.action = @selector(modelChanged);
-    self.descriptionLabel = label(form, @"", NSMakeRect(18, 90, 534, 20), 12.5, NSFontWeightRegular, secondary);
+    self.descriptionLabel = label(form, @"", NSMakeRect(18, 125, 534, 20), 12.5, NSFontWeightRegular, secondary);
+    label(form, @"Распознавание", NSMakeRect(18, 90, 137, 22), 14, NSFontWeightSemibold, primary);
+    self.transcription = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(155, 85, 402, 33) pullsDown:NO];
+    NSString *speech = [defaults stringForKey:@"voiceTranscription"];
+    for (NSDictionary *option in @[
+        @{@"name":@"GPT-4o mini Transcribe", @"id":@"openai/gpt-4o-mini-transcribe"},
+        @{@"name":@"GPT-4o Transcribe", @"id":@"openai/gpt-4o-transcribe"},
+        @{@"name":@"Qwen Audio 3.1 ASR Flash", @"id":@"qwen/qwen-audio-3.1-asr-flash"}
+    ]) {
+        [self.transcription addItemWithTitle:option[@"name"]];
+        self.transcription.lastItem.representedObject = option[@"id"];
+        if ([option[@"id"] isEqual:speech]) [self.transcription selectItem:self.transcription.lastItem];
+    }
+    self.transcription.accessibilityLabel = @"Распознавание русской речи";
+    self.transcription.toolTip = @"Только для голосовых команд. Приоритет модели управления на распознавание не влияет.";
+    [form addSubview:self.transcription];
+    self.fixedTranscription = label(form, @"", NSMakeRect(159, 90, 397, 22), 14, NSFontWeightRegular, secondary);
     self.key = [[NSSecureTextField alloc] initWithFrame:NSMakeRect(18, 49, 392, 30)];
     self.key.bezelStyle = NSTextFieldRoundedBezel;
     self.key.controlSize = NSControlSizeLarge;
@@ -344,12 +361,12 @@ typedef NS_ENUM(NSInteger, FDMonitorState) {
     NSString *hint = active ? @"Введите команду и нажмите Return" : @"Текстовые команды доступны во время сеанса";
     self.command.placeholderAttributedString = [[NSAttributedString alloc] initWithString:hint attributes:@{
         NSForegroundColorAttributeName:NSColor.secondaryLabelColor}];
-    CGFloat top = active ? 306 : 199;
+    CGFloat top = active ? 306 : 169;
     self.logTitle.frame = NSMakeRect(29, top+5, 245, 25);
     self.clear.frame = NSMakeRect(506, top+4, 95, 29);
     self.practice.frame = NSMakeRect(300, top+4, 198, 29);
     self.scroll.frame = NSMakeRect(26, 100, 572, top-100);
-    self.empty.frame = NSMakeRect(30, top-72, 560, 69);
+    self.empty.frame = NSMakeRect(30, top - (active ? 72 : 65), 560, active ? 69 : 60);
     if (active) {
         self.empty.stringValue = self.textOnly
             ? @"Выберите приложение и введите команду внизу.\nНапример, «Прокрути страницу вниз»."
@@ -397,6 +414,9 @@ typedef NS_ENUM(NSInteger, FDMonitorState) {
         [self updateKey];
     }
     BOOL live = [self.model.selectedItem.representedObject[@"live"] boolValue];
+    self.transcription.hidden = ![provider isEqual:@"RouterAI"];
+    self.fixedTranscription.hidden = !self.transcription.hidden;
+    self.fixedTranscription.stringValue = live ? @"Речь обрабатывает сама модель" : @"GPT-4o mini Transcribe";
     self.startText.hidden = live || self.active;
     if (!self.active) [self updateHint];
     if (live) {
@@ -405,13 +425,15 @@ typedef NS_ENUM(NSInteger, FDMonitorState) {
         self.descriptionLabel.stringValue = @"Приоритет только на этот сеанс. Тариф дороже обычного.";
         self.descriptionLabel.textColor = NSColor.labelColor;
     } else if ([self.model.selectedItem.representedObject[@"id"] isEqual:@"openai/gpt-5.6-luna"]) {
-        self.descriptionLabel.stringValue = @"Быстрые команды и работа с формами. Для рисунков попробуйте Terra.";
+        self.descriptionLabel.stringValue = @"Сверяйте номера и названия перед изменением записей.";
     } else if ([self.model.selectedItem.representedObject[@"id"] isEqual:@"openai/gpt-6-luna"]) {
         self.descriptionLabel.stringValue = @"Низкая цена запроса. Для важных действий включите подтверждение.";
     } else if ([self.model.selectedItem.representedObject[@"id"] isEqual:@"google/gemini-4-hydrogen"]) {
         self.descriptionLabel.stringValue = @"Может дольше обдумывать шаги. Для голоса нужен только ключ RouterAI.";
     } else {
-        self.descriptionLabel.stringValue = @"Русская речь · GPT-4o mini Transcribe · Ответ текстом";
+        self.descriptionLabel.stringValue = [provider isEqual:@"RouterAI"]
+            ? @"Один ключ RouterAI для речи и управления. Ответ текстом."
+            : @"Один ключ OpenAI для речи и управления. Ответ текстом.";
     }
     if (![self.model.selectedItem.representedObject[@"priority"] boolValue]) self.descriptionLabel.textColor = NSColor.secondaryLabelColor;
     self.key.accessibilityLabel = [@"Ключ API " stringByAppendingString:provider];
@@ -761,8 +783,12 @@ typedef NS_ENUM(NSInteger, FDMonitorState) {
         BOOL unexpected = (status || !panel.receivedState) && !panel.stopping && !panel.reported;
         [panel finish:unexpected ? problemText(@"startup") : nil];
     }];
-    if (![self.process start:@{@"type":@"start", @"key":normalizedKey(key, self.provider), @"model":model,
-                              @"mode":mode, @"text_only":@(self.textOnly), @"priority":@([route[@"priority"] boolValue])}]) {
+    NSMutableDictionary *request = [@{@"type":@"start", @"key":normalizedKey(key, self.provider), @"model":model,
+                                     @"mode":mode, @"text_only":@(self.textOnly), @"priority":@([route[@"priority"] boolValue])} mutableCopy];
+    if (!self.textOnly && [self.provider isEqual:@"RouterAI"]) {
+        request[@"transcription_model"] = self.transcription.selectedItem.representedObject;
+    }
+    if (![self.process start:request]) {
         [self finish:problemText(@"startup")];
         return;
     }
@@ -770,6 +796,9 @@ typedef NS_ENUM(NSInteger, FDMonitorState) {
     self.remember.state = NSControlStateValueOff;
     [NSUserDefaults.standardUserDefaults setObject:model forKey:@"voiceModel"];
     [NSUserDefaults.standardUserDefaults setObject:mode forKey:@"voiceMode"];
+    if (request[@"transcription_model"]) {
+        [NSUserDefaults.standardUserDefaults setObject:request[@"transcription_model"] forKey:@"voiceTranscription"];
+    }
 }
 
 - (void)microphoneDenied {

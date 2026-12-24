@@ -21,10 +21,10 @@ use tokio::{
 
 const TEST_KEY: &str = "test-routerai-local-only";
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 enum Provider {
     OpenAi,
-    RouterAi,
+    RouterAi(&'static str),
 }
 
 struct Gateway {
@@ -51,7 +51,7 @@ async fn request(listener: &Gateway, path: &str, mime: &str) -> (TcpStream, Vec<
             assert!(head.starts_with(&format!("POST /v1/{path} HTTP/1.1")));
             assert!(auth.is_empty());
         }
-        Provider::RouterAi => {
+        Provider::RouterAi(_) => {
             assert!(head.starts_with(&format!("POST /api/v1/{path} HTTP/1.1")));
             assert!(auth == [format!("Bearer {TEST_KEY}")]);
             assert_eq!(head.matches(TEST_KEY).count(), 1);
@@ -103,8 +103,11 @@ async fn transcription_request(listener: &Gateway, sample_value: i16) -> TcpStre
             assert!(fields.contains("name=\"model\"\r\n\r\ngpt-4o-mini-transcribe\r\n"));
             assert!(fields.contains("name=\"stream\"\r\n\r\ntrue\r\n"));
         }
-        Provider::RouterAi => {
-            assert!(fields.contains("name=\"model\"\r\n\r\nopenai/gpt-4o-mini-transcribe\r\n"));
+        Provider::RouterAi(model) => {
+            assert!(
+                fields.contains(&format!("name=\"model\"\r\n\r\n{model}\r\n")),
+                "{model}"
+            );
         }
     }
     assert!(fields.contains("name=\"language\"\r\n\r\nru\r\n"));
@@ -128,7 +131,7 @@ async fn transcription_request(listener: &Gateway, sample_value: i16) -> TcpStre
 
 async fn transcribe(listener: &Gateway, text: &str) {
     let socket = transcription_request(listener, 2200).await;
-    if listener.provider == Provider::RouterAi {
+    if matches!(listener.provider, Provider::RouterAi(_)) {
         respond(
             socket,
             "application/json",
@@ -294,18 +297,20 @@ async fn voice_session(
     let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let dir = tempfile::tempdir().unwrap();
     let store = EnvFileStore::new(dir.path().join("credentials"));
-    let (api, model_prefix, credential, brain) = match provider {
+    let (api, speech_model, brain_model, credential, brain) = match provider {
         Provider::OpenAi => (
             "v1",
-            "",
+            "gpt-4o-mini-transcribe",
+            "gpt-6.1-terra",
             "",
             "kind = 'openai-responses'\nsupports_store_false = true",
         ),
-        Provider::RouterAi => {
+        Provider::RouterAi(model) => {
             store.store("studio", &SecretValue::new(TEST_KEY)).unwrap();
             (
                 "api/v1",
-                "openai/",
+                model,
+                "openai/gpt-6.1-terra",
                 "credential_name = 'studio'",
                 "kind = 'openai-compat'\nthinking = true",
             )
@@ -320,18 +325,18 @@ async fn voice_session(
         [providers.voice]
         kind = "openai-transcribe"
         endpoint = "http://{addr}/{api}"
-        model = "{model_prefix}gpt-4o-mini-transcribe"
+        model = "{speech_model}"
         transcription_language = "ru"
         {credential}
         [providers.terra]
         {brain}
         endpoint = "http://{addr}/{api}"
-        model = "{model_prefix}gpt-6.1-terra"
+        model = "{brain_model}"
         reasoning_effort = "{effort}"
         {credential}
     "#,
         effort = match provider {
-            Provider::RouterAi => "none",
+            Provider::RouterAi(_) => "none",
             Provider::OpenAi => "low",
         },
         addr = socket.local_addr().unwrap()
@@ -372,7 +377,13 @@ async fn russian_voice_controls_desktop_across_pause_and_resume() {
 
 #[tokio::test]
 async fn routerai_uses_one_studio_key_for_json_transcription_and_streamed_chat_tools() {
-    check_voice_session(Provider::RouterAi).await;
+    for model in [
+        "openai/gpt-4o-mini-transcribe",
+        "openai/gpt-4o-transcribe",
+        "qwen/qwen-audio-3.1-asr-flash",
+    ] {
+        check_voice_session(Provider::RouterAi(model)).await;
+    }
 }
 
 fn scroll(delta: i32) -> Primitive {
@@ -563,7 +574,7 @@ async fn check_voice_session(provider: Provider) {
             transcribe(&listener, text).await;
             match provider {
                 Provider::OpenAi => execute_responses_key(&listener, text, key).await,
-                Provider::RouterAi => execute_chat_key(&listener, text, key).await,
+                Provider::RouterAi(_) => execute_chat_key(&listener, text, key).await,
             }
             let mut transcripts = Vec::new();
             let mut answer = String::new();
