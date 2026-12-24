@@ -36,9 +36,9 @@ use super::{
     Verdict, Verify,
     brain::{
         EpochRotation, MotorMode, PromptEpoch, Usage, UsageMeter,
-        history::{EpochId, EpochRotationReason, declarations_for_mode, guide_tool},
+        history::{EpochId, EpochRotationReason, filter_declarations, guide_tool},
         media::{jpeg, tool_result},
-        tools::{feedback, gateway_update, valid_point},
+        tools::{feedback, gateway_declarations, gateway_update, valid_point},
         transport::{Events, Recovery, Transport, invalid_response, output, receive, send},
     },
     exchange::{
@@ -632,8 +632,8 @@ impl Gateway {
         };
         output(ctx.clone(), move |events| async move {
             let tools = |mode| {
-                Value::Array(declarations_for_mode(
-                    client.motor,
+                Value::Array(filter_declarations(
+                    gateway_declarations(client.motor),
                     mode,
                     client.blocks,
                     client.still,

@@ -50,7 +50,15 @@ pub(in crate::models) fn declarations_for_mode(
     blocks: bool,
     still: bool,
 ) -> Vec<Value> {
-    let mut declarations = tools::declarations(motor);
+    filter_declarations(tools::declarations(motor), mode, blocks, still)
+}
+
+pub(in crate::models) fn filter_declarations(
+    mut declarations: Vec<Value>,
+    mode: ExecutionMode,
+    blocks: bool,
+    still: bool,
+) -> Vec<Value> {
     declarations.retain(|tool| {
         tool["name"]
             .as_str()

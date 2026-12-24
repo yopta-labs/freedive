@@ -33,6 +33,19 @@ impl FinishOnSuccess {
 }
 
 pub(in crate::models) fn declarations(motor: super::MotorMode) -> Vec<Value> {
+    tool_declarations(motor, WheelFormat::Direction)
+}
+
+pub(in crate::models) fn gateway_declarations(motor: super::MotorMode) -> Vec<Value> {
+    tool_declarations(motor, WheelFormat::SignedDelta)
+}
+
+enum WheelFormat {
+    Direction,
+    SignedDelta,
+}
+
+fn tool_declarations(motor: super::MotorMode, wheel: WheelFormat) -> Vec<Value> {
     let coordinate = json!({"type":"number", "minimum":0, "maximum":1});
     let point = json!({
         "type":"object",
@@ -85,6 +98,24 @@ pub(in crate::models) fn declarations(motor: super::MotorMode) -> Vec<Value> {
             "type":"object","properties":properties,"required":required
         }})
     };
+    let scroll = match wheel {
+        WheelFormat::SignedDelta => function(
+            "scroll",
+            "Scroll in whole mouse-wheel ticks. Use delta -8 for a page down, +8 for a page up. Use 1 to 20 ticks in either direction. Inspect the new screenshot before repeating.",
+            json!({"target":target,"delta":{"type":"integer","minimum":-20,"maximum":20}}),
+            &["target", "delta"],
+        ),
+        WheelFormat::Direction => function(
+            "scroll",
+            "Scroll the content under the pointer. To see items below the visible area, use down. Use 3 ticks for a small scroll or 8 for approximately one page. Inspect the new screenshot before repeating.",
+            json!({
+                "target":target,
+                "direction":{"type":"string","enum":["up","down"]},
+                "ticks":{"type":"integer","minimum":1,"maximum":20}
+            }),
+            &["target", "direction", "ticks"],
+        ),
+    };
     let drawing = |description: &str| {
         format!(
             "{description} Temporary overlay only. Does not edit the document. Use at most one drawing tool call per turn. Use annotate for up to 16 shapes in one update."
@@ -108,16 +139,11 @@ pub(in crate::models) fn declarations(motor: super::MotorMode) -> Vec<Value> {
         ),
         function(
             "drag",
-            "Drag from one target to another. After acting, inspect the updated screenshot before repeating.",
+            "Drag from one target to another. For lists or cards, locate the exact source label and check its row against the neighboring labels. Start inside that item and end inside the destination. Check the updated screenshot before repeating.",
             json!({"from":target,"to":target}),
             &["from", "to"],
         ),
-        function(
-            "scroll",
-            "Scroll in whole mouse-wheel ticks. Positive scrolls up, negative scrolls down. Use 3 ticks for a small scroll or 8 for approximately one page. Use 1 to 20 ticks in either direction. Never use pixel distances. Inspect the updated screenshot before repeating.",
-            json!({"target":target,"delta":{"type":"integer","minimum":-20,"maximum":20}}),
-            &["target", "delta"],
-        ),
+        scroll.clone(),
         function(
             "key",
             if cfg!(target_os = "macos") {
@@ -190,7 +216,7 @@ pub(in crate::models) fn declarations(motor: super::MotorMode) -> Vec<Value> {
         ),
         function(
             "action_block",
-            "When blocks are enabled, propose 1 to 3 sequential steps. Use exactly one action per item. A review stops the sequence.",
+            "When blocks are enabled, propose 1 to 3 sequential steps. Use exactly one action per item. End a block after scrolling so you can see the new positions. A review stops the sequence.",
             json!({"steps":{"type":"array","minItems":1,"maxItems":ActionBlock::MAX_STEPS,
                 "items":{"type":"object","additionalProperties":false,"properties":{
                     "move":{"type":"object","properties":{"target":target},"required":["target"]},
@@ -200,7 +226,7 @@ pub(in crate::models) fn declarations(motor: super::MotorMode) -> Vec<Value> {
                         "required":["target"]},
                     "type_text":{"type":"object","properties":{"text":string},"required":["text"]},
                     "press_key":{"type":"object","properties":{"chord":{"type":"array","items":string,"minItems":1}},"required":["chord"]},
-                    "scroll":{"type":"object","properties":{"target":target,"delta":{"type":"integer","minimum":-20,"maximum":20}},"required":["target","delta"]},
+                    "scroll":scroll["parameters"],
                     "wait":{"type":"object","properties":{"ms":{"type":"integer","minimum":0}},"required":["ms"]}
                 }}
             }}),
@@ -498,9 +524,17 @@ pub(in crate::models) fn gateway_update(
     if let Some(action) = value.get_mut("ready").and_then(Value::as_object_mut) {
         for (name, args) in action {
             check_mode(motor, name, args)?;
-            // Typed text and wait carry a string and a Duration, respectively.
-            if !matches!(name.as_str(), "text" | "wait") {
-                check_fields(name, args, false)?;
+            match name.as_str() {
+                "text" | "wait" => {}
+                // The gateway uses the signed wheel delta of the native Action.
+                "scroll" => {
+                    if args.as_object().is_some_and(|o| {
+                        o.keys().any(|k| !matches!(k.as_str(), "target" | "delta"))
+                    }) {
+                        return Err(invalid("Expected scroll target and delta").into());
+                    }
+                }
+                _ => check_fields(name, args, false)?,
             }
             normalize_action_targets(name, args, false)?;
         }
@@ -574,6 +608,19 @@ fn integer<T: TryFrom<i128>>(value: &Value, expected: &str) -> Result<T, ModelEr
         })
         .and_then(|n| T::try_from(n).ok())
         .ok_or_else(|| invalid(expected))
+}
+
+fn scroll_delta(args: &Value) -> Result<i32, ModelError> {
+    let message = "ticks must be a positive whole number in [1,20]";
+    let ticks: i32 = integer(&args["ticks"], message)?;
+    if !(1..=20).contains(&ticks) {
+        return Err(invalid(message));
+    }
+    match args["direction"].as_str() {
+        Some("up") => Ok(ticks),
+        Some("down") => Ok(-ticks),
+        _ => Err(invalid("direction must be up or down")),
+    }
 }
 
 fn point(value: &Value, field: &str) -> Result<NormPoint, ModelError> {
@@ -751,6 +798,12 @@ fn parse(name: &str, args: &Value) -> Result<Update, ModelError> {
         "action_block" => {
             let mut steps = args["steps"].clone();
             normalize_block_targets(&mut steps, true)?;
+            for step in steps.as_array_mut().into_iter().flatten() {
+                if let Some(scroll) = step.get_mut("scroll") {
+                    check_fields("scroll", scroll, false)?;
+                    *scroll = json!({"target":scroll["target"],"delta":scroll_delta(scroll)?});
+                }
+            }
             return serde_json::from_value(steps)
                 .map(Update::Block)
                 .map_err(|_| invalid("Expected 1 to 3 complete action steps"));
@@ -813,7 +866,7 @@ fn parse(name: &str, args: &Value) -> Result<Update, ModelError> {
         },
         "scroll" => Action::Scroll {
             target: target(&args["target"], "target")?,
-            delta: integer(&args["delta"], "delta must be a signed 32-bit integer")?,
+            delta: scroll_delta(args)?,
         },
         "key" => Action::Key {
             chord: Vec::<String>::deserialize(&args["chord"]).map_err(|_| {
@@ -931,6 +984,74 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    #[test]
+    fn scroll_direction_matches_the_action_block_and_fails_closed_on_ambiguity() {
+        use super::super::MotorMode::Direct;
+        use crate::control::ActionBlockStep;
+
+        let tools = declarations(Direct);
+        let parameters = |name| &tools.iter().find(|t| t["name"] == name).unwrap()["parameters"];
+        assert_eq!(
+            &parameters("action_block")["properties"]["steps"]["items"]["properties"]["scroll"],
+            parameters("scroll")
+        );
+        for (direction, expected) in [("down", -8), ("up", 8)] {
+            let args = json!({"target":"Page","direction":direction,"ticks":8.0});
+            let Update::Block(block) =
+                update("action_block", json!({"steps":[{"scroll":args}]})).unwrap()
+            else {
+                panic!()
+            };
+            assert!(
+                matches!(block.steps(),[ActionBlockStep::Scroll { target:Target::Query(q),delta }] if q == "Page" && *delta == expected)
+            );
+        }
+        for bad in [
+            json!({"delta":8}),
+            json!({"direction":"down","ticks":8,"delta":8}),
+            json!({"direction":"left","ticks":1}),
+            json!({"ticks":4}),
+            json!({"direction":"down"}),
+            json!({"direction":"up","ticks":-8}),
+            json!({"direction":"down","ticks":-2147483648_i64}),
+            json!({"direction":"down","ticks":0}),
+            json!({"direction":"down","ticks":3.5}),
+            json!({"direction":"up","ticks":21}),
+        ] {
+            let mut args = bad;
+            args["target"] = json!("Page");
+            assert!(update("scroll", args.clone()).is_err());
+            assert!(update("action_block", json!({"steps":[{"scroll":args}]})).is_err());
+        }
+    }
+
+    #[test]
+    fn gateway_scroll_keeps_the_native_signed_format() {
+        use super::super::MotorMode::Direct;
+
+        let tools = gateway_declarations(Direct);
+        let parameters = |name| &tools.iter().find(|t| t["name"] == name).unwrap()["parameters"];
+        assert_eq!(parameters("scroll")["required"], json!(["target", "delta"]));
+        assert_eq!(
+            &parameters("action_block")["properties"]["steps"]["items"]["properties"]["scroll"],
+            parameters("scroll")
+        );
+        let point = json!({"x":0.4,"y":0.5});
+        let signed = json!({"target": point, "delta":-8});
+        assert!(matches!(
+            gateway_update(Direct, json!({"ready":{"scroll":signed}})),
+            Ok(Update::Ready(Action::Scroll { delta: -8, .. }))
+        ));
+        for bad in [
+            json!({"target": point, "delta":8, "direction":"down"}),
+            json!({"target": point, "delta":8, "ticks":3}),
+            json!({"target": point, "direction":"up","ticks":2}),
+        ] {
+            assert!(gateway_update(Direct, json!({"ready":{"scroll":bad}})).is_err());
+            assert!(gateway_update(Direct, json!({"block":[{"scroll":bad}]})).is_err());
+        }
     }
 
     #[test]
@@ -1059,7 +1180,10 @@ mod tests {
         for (name, args) in [
             ("click", json!({"target":"COUNT"})),
             ("move", json!({"target":"query: NEXT"})),
-            ("scroll", json!({"target":"List","delta":-3})),
+            (
+                "scroll",
+                json!({"target":"List","direction":"down","ticks":3}),
+            ),
             ("drag", json!({"from":"File","to":"Bin"})),
             (
                 "action_block",

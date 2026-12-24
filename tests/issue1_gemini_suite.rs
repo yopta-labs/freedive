@@ -333,8 +333,12 @@ async fn live_accepts_exact_integral_numbers_and_unambiguous_queries() {
         })
     );
     assert_eq!(
-        live.accepted("scroll", json!({"target":"Confirm","delta":-2.0}), 2)
-            .await,
+        live.accepted(
+            "scroll",
+            json!({"target":"Confirm","direction":"down","ticks":2.0}),
+            2
+        )
+        .await,
         Update::Ready(Action::Scroll {
             target: Target::Query("Confirm".into()),
             delta: -2
@@ -585,8 +589,8 @@ async fn malformed_arguments_point_to_the_field_and_never_consume_a_sequence_num
         ("click", json!({"target":"ok","count":1.5}), "count"),
         (
             "scroll",
-            json!({"target":"ok","delta":2147483648_i64}),
-            "delta",
+            json!({"target":"ok","direction":"down","ticks":2147483648_i64}),
+            "ticks",
         ),
         ("key", json!({"chord":["Alt","  "]}), "chord"),
         ("key", json!({"chord":[]}), "chord"),
@@ -1484,21 +1488,32 @@ async fn live_scroll_requires_whole_nonzero_wheel_ticks_in_range() {
     }));
     let scroll = tools.iter().find(|t| t["name"] == "scroll").unwrap();
     assert_eq!(
-        scroll["parameters"]["properties"]["delta"],
-        json!({"type":"integer","minimum":-20,"maximum":20})
+        scroll["parameters"]["properties"]["ticks"],
+        json!({"type":"integer","minimum":1,"maximum":20})
     );
-    let args = |delta: Value| json!({"target":"Page","delta":delta});
+    assert_eq!(
+        scroll["parameters"]["properties"]["direction"]["enum"],
+        json!(["up", "down"])
+    );
+    let args = |direction: &str, ticks: Value| json!({"target":"Page","direction":direction,"ticks":ticks});
     // Successful calls reset the consecutive malformed-call limit.
-    for (seq, bad, good, expected) in [
-        (1, vec![json!(0), json!(-21)], json!(-20), -20),
-        (2, vec![json!(21), json!(2147483648_i64)], json!(20), 20),
-        (3, vec![json!(1.5)], json!(-2.0), -2),
+    for (seq, direction, bad, good, expected) in [
+        (1, "down", vec![json!(0), json!(-1)], json!(20), -20),
+        (
+            2,
+            "up",
+            vec![json!(21), json!(2147483648_i64)],
+            json!(20),
+            20,
+        ),
+        (3, "down", vec![json!(1.5)], json!(2.0), -2),
     ] {
-        for delta in bad {
-            live.rejected("scroll", args(delta), "delta").await;
+        for ticks in bad {
+            live.rejected("scroll", args(direction, ticks), "ticks")
+                .await;
         }
         assert!(
-            matches!(live.accepted("scroll",args(good),seq).await,Update::Ready(Action::Scroll{delta,..}) if delta==expected)
+            matches!(live.accepted("scroll",args(direction, good),seq).await,Update::Ready(Action::Scroll{delta,..}) if delta==expected)
         );
     }
 }

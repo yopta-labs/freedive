@@ -3314,6 +3314,83 @@ async fn only_the_requested_success_kind_can_finish_a_single_action() {
 }
 
 #[tokio::test]
+async fn desktop_chat_scroll_maps_direction_and_ticks_to_signed_wheel_input() {
+    let point = NormPoint { x: 0.25, y: 0.75 };
+    for route in [
+        "openai/gpt-6-luna",
+        "openai/gpt-6.1-terra",
+        "openai/gpt-6.2-sol",
+    ] {
+        let listener = bind().await;
+        let mut profile = profile(&listener, "openai-compat");
+        profile.model = Some(route.into());
+        let model = brain::build(&profile, None).unwrap();
+        let server = tokio::spawn(async move {
+            for (direction, ticks) in [("down", 8), ("up", 3)] {
+                let request = Request::read(&listener).await;
+                let body = request.json();
+                assert_eq!(body["model"], route);
+                let scroll = body["tools"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|tool| tool["function"]["name"] == "scroll")
+                    .unwrap();
+                let schema = &scroll["function"]["parameters"];
+                let required = schema["required"].as_array().unwrap();
+                assert_eq!(required.len(), 3);
+                for name in ["target", "direction", "ticks"] {
+                    assert!(required.contains(&json!(name)));
+                }
+                let fields = &schema["properties"];
+                assert!(fields.get("delta").is_none());
+                assert_eq!(fields["target"]["type"], "object");
+                assert_eq!(fields["direction"]["type"], "string");
+                let options = fields["direction"]["enum"].as_array().unwrap();
+                assert_eq!(options.len(), 2);
+                assert!(options.contains(&json!("down")) && options.contains(&json!("up")));
+                assert_eq!(fields["ticks"]["type"], "integer");
+                assert_eq!(fields["ticks"]["minimum"], 1);
+                assert_eq!(fields["ticks"]["maximum"], 20);
+                let args = json!({"target":{"point":point},"direction":direction,"ticks":ticks});
+                request
+                    .chat(
+                        &[chat_tool(direction, "scroll", &args.to_string())],
+                        "tool_calls",
+                    )
+                    .await;
+            }
+        });
+        let events = run(
+            &*model,
+            vec![
+                frame(1, 64, 64),
+                BrainInput::Text("Прокрути вниз на 8 делений, затем вверх на 3".into()),
+                frame(42, 64, 64),
+                feedback("down", executed()),
+            ],
+        )
+        .await;
+        assert_eq!(events.len(), 2, "{route}: {events:?}");
+        for (event, (id, delta)) in events.iter().zip([("down", -8), ("up", 3)]) {
+            let BrainEvent::Update { envelope, update } = event else {
+                panic!("{route}: {event:?}");
+            };
+            assert_eq!(envelope.command_id, id);
+            assert_eq!(
+                update,
+                &Update::Ready(Action::Scroll {
+                    target: Target::Point(point),
+                    delta,
+                }),
+                "{route}"
+            );
+        }
+        server.await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn desktop_chat_distinguishes_inspection_from_a_completed_change() {
     let listener = bind().await;
     let mut profile = profile(&listener, "openai-compat");
