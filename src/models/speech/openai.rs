@@ -34,6 +34,25 @@ const MIC_WINDOW: usize = RATE / 100;
 const MIC_PRE_ROLL: usize = RATE / 10;
 const MIC_ONSET_RATIO: f32 = 2.25;
 pub(super) const MAX_SAMPLES: usize = RATE * 30;
+
+// Сразу после старта микрофона у короткой команды может не быть паузы перед первым звуком.
+fn pad_short_command(pcm: &mut Pcm) {
+    if pcm.is_empty() || pcm.len() > RATE {
+        return;
+    }
+    let existing = pcm
+        .iter()
+        .take(MIC_PRE_ROLL)
+        .take_while(|&&s| s == 0)
+        .count();
+    let missing = MIC_PRE_ROLL - existing;
+    if missing > 0 {
+        let len = pcm.len();
+        pcm.resize(len + missing, 0);
+        pcm.copy_within(..len, missing);
+        pcm[..missing].fill(0);
+    }
+}
 const SILENCE: usize = RATE * 2 / 5;
 const PREVIEW_CHARS: usize = 512;
 const PREVIEW_INTERVAL: Duration = Duration::from_millis(100);
@@ -91,13 +110,19 @@ impl Transcriber {
     async fn transcribe(
         &self,
         ctx: &Ctx,
-        pcm: Pcm,
+        mut pcm: Pcm,
         previews: Option<&Events<SpeechEvent>>,
         controlled: bool,
         can_upload: impl Fn() -> bool,
     ) -> Result<String, ModelError> {
         let try_stream = self.streaming.load(Ordering::Relaxed);
         let language = super::transcription_language(&self.billing);
+        if controlled
+            && language == Some("ru")
+            && self.model.rsplit('/').next() == Some("gpt-4o-mini-transcribe")
+        {
+            pad_short_command(&mut pcm);
+        }
         let send = async |stream| {
             let boundary = Uuid::new_v4().simple().to_string();
             let request = self
@@ -903,6 +928,21 @@ mod tests {
             };
             assert_eq!(samples.len(), clip.len());
             assert_eq!(samples, &clip);
+        }
+    }
+
+    #[test]
+    fn short_command_padding_preserves_every_sample_and_never_touches_long_clips() {
+        let samples = vec![0, 0, 100, -500, 300, 0];
+        let mut clip = samples.clone();
+        pad_short_command(&mut clip);
+        assert_eq!(clip.len(), MIC_PRE_ROLL + samples.len() - 2);
+        assert!(clip[..MIC_PRE_ROLL].iter().all(|&s| s == 0));
+        assert!(clip.ends_with(&samples));
+        for mut pcm in [clip, vec![1; RATE + 1], vec![]] {
+            let original = pcm.clone();
+            pad_short_command(&mut pcm);
+            assert_eq!(pcm, original);
         }
     }
 

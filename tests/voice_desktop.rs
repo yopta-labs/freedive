@@ -595,6 +595,9 @@ async fn voice_pause_and_stop_do_not_require_a_brain_turn() {
     let (listener, control, mic, desktop) = voice_session(Provider::OpenAi).await;
     for (phrase, expected) in [
         ("Пауза.", SessionState::Paused),
+        ("pauza", SessionState::Paused),
+        ("Pauza.", SessionState::Paused),
+        ("Pausa !", SessionState::Paused),
         ("Отмени!", SessionState::Paused),
         ("Стоп!", SessionState::Terminated),
     ] {

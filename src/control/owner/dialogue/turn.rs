@@ -1315,7 +1315,8 @@ impl Owner {
         {
             let phrase = text
                 .trim()
-                .trim_end_matches(['.', '!', '?', '…'])
+                .trim_end_matches(['.', '!', '?', '…', ',', '。', '！', '？'])
+                .trim_end()
                 .to_lowercase();
             let stop = matches!(
                 phrase.as_str(),
@@ -1325,6 +1326,8 @@ impl Owner {
                 || matches!(
                     phrase.as_str(),
                     "пауза"
+                        | "pauza"
+                        | "pausa"
                         | "поставь на паузу"
                         | "pause"
                         | "отмени"
