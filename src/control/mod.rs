@@ -187,6 +187,7 @@ impl FailureDetail {
             ModelError::Unavailable(_) => Unavailable,
             ModelError::Transport(_) | ModelError::Http { .. } | ModelError::Io { .. } => Transport,
             ModelError::Protocol(_) | ModelError::Rpc { .. } => Protocol,
+            ModelError::NoProgress => Rejected,
             ModelError::DeadlineExceeded => Deadline,
             ModelError::Cancelled => Cancelled,
         };

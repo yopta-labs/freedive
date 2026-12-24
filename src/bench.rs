@@ -111,6 +111,7 @@ impl Sample {
                 "transport"
             }
             ModelError::Protocol(_) | ModelError::Rpc { .. } => "protocol",
+            ModelError::NoProgress => "no_progress",
             ModelError::DeadlineExceeded => "deadline",
             ModelError::Cancelled => "cancelled",
         };

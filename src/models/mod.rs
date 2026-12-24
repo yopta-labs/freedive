@@ -497,6 +497,8 @@ pub enum ModelError {
     Rpc { code: i32, message: String },
     #[error("Invalid model response: {0}")]
     Protocol(String),
+    #[error("The model repeated an action without new screen evidence")]
+    NoProgress,
     #[error("Model deadline exceeded")]
     DeadlineExceeded,
     #[error("Model request cancelled")]

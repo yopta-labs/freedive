@@ -3350,6 +3350,234 @@ async fn desktop_chat_distinguishes_inspection_from_a_completed_change() {
     server.await.unwrap();
 }
 
+fn same_screen_with_id(id: u64) -> BrainInput {
+    let mut input = frame(1, 64, 64);
+    if let BrainInput::Observation { observation, .. } = &mut input {
+        observation.observation_id = id;
+    }
+    input
+}
+
+#[tokio::test]
+async fn desktop_chat_blocks_unchanged_inspection_only_within_the_current_request() {
+    let listener = bind().await;
+    let mut profile = profile(&listener, "openai-compat");
+    profile.model = Some("openai/gpt-6-luna".into());
+    let model = brain::build(&profile, None).unwrap();
+    let server = tokio::spawn(async move {
+        for id in ["first", "repeat"] {
+            Request::read(&listener)
+                .await
+                .chat(&[chat_tool(id, "inspect", "{}")], "tool_calls")
+                .await;
+        }
+        let retry = Request::read(&listener).await;
+        let body = retry.json();
+        let messages = body["messages"].as_array().unwrap();
+        let tool = messages
+            .iter()
+            .find(|m| m["role"] == "tool" && m["tool_call_id"] == "repeat")
+            .unwrap();
+        let payload: Value = serde_json::from_str(tool["content"].as_str().unwrap()).unwrap();
+        assert_eq!(payload["code"], "UNCHANGED_SCREEN");
+        assert_eq!(payload["executed"], false);
+        assert_eq!(
+            body.to_string().matches("data:image/jpeg;base64,").count(),
+            1
+        );
+        retry.chat(&[json!({"content":"checked"})], "stop").await;
+        Request::read(&listener)
+            .await
+            .chat(&[chat_tool("fresh", "inspect", "{}")], "tool_calls")
+            .await;
+    });
+    let events = run(
+        &*model,
+        vec![
+            same_screen_with_id(1),
+            BrainInput::Text("check".into()),
+            same_screen_with_id(42),
+            feedback("first", executed()),
+            same_screen_with_id(43),
+            BrainInput::Text("check again".into()),
+        ],
+    )
+    .await;
+    assert!(
+        matches!(
+            events.as_slice(),
+            [
+                BrainEvent::Update { envelope: first, update: Update::Ready(Action::Inspect { target: None }) },
+                BrainEvent::TextDelta(answer),
+                BrainEvent::Finished,
+                BrainEvent::Update { envelope: fresh, update: Update::Ready(Action::Inspect { target: None }) },
+            ] if first.command_id == "first" && first.observation_id == Some(1)
+                && answer == "checked" && fresh.command_id == "fresh" && fresh.observation_id == Some(43)
+        ),
+        "{events:?}"
+    );
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn desktop_chat_stops_an_unchanged_inspection_loop_after_two_corrections() {
+    let listener = bind().await;
+    let mut profile = profile(&listener, "openai-compat");
+    profile.model = Some("openai/gpt-6-luna".into());
+    let model = brain::build(&profile, None).unwrap();
+    let server = tokio::spawn(async move {
+        for id in ["first", "repeat", "retry-1", "retry-2"] {
+            Request::read(&listener)
+                .await
+                .chat(&[chat_tool(id, "inspect", "{}")], "tool_calls")
+                .await;
+        }
+    });
+    let inputs = vec![
+        same_screen_with_id(1),
+        BrainInput::Text("check".into()),
+        same_screen_with_id(2),
+        feedback("first", executed()),
+    ];
+    let events = model
+        .open(context(), stream::iter(inputs).boxed())
+        .collect::<Vec<_>>()
+        .await;
+    assert!(matches!(events.last(), Some(Err(ModelError::NoProgress))));
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, Ok(BrainEvent::Update { .. })))
+            .count(),
+        1
+    );
+    assert!(!events.iter().any(|e| matches!(e, Ok(BrainEvent::Finished))));
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn desktop_chat_allows_inspection_after_a_screen_or_target_change() {
+    for (after, first, second) in [
+        (frame(42, 64, 64), "{}", "{}"),
+        (
+            same_screen_with_id(42),
+            r#"{"target":{"point":{"x":0.2,"y":0.4}}}"#,
+            r#"{"target":{"point":{"x":0.8,"y":0.4}}}"#,
+        ),
+    ] {
+        let listener = bind().await;
+        let mut profile = profile(&listener, "openai-compat");
+        profile.model = Some("openai/gpt-6-luna".into());
+        let model = brain::build(&profile, None).unwrap();
+        let server = tokio::spawn(async move {
+            for (id, args) in [("first", first), ("next", second)] {
+                Request::read(&listener)
+                    .await
+                    .chat(&[chat_tool(id, "inspect", args)], "tool_calls")
+                    .await;
+            }
+        });
+        let events = run(
+            &*model,
+            vec![
+                same_screen_with_id(1),
+                BrainInput::Text("check".into()),
+                after,
+                feedback("first", executed()),
+            ],
+        )
+        .await;
+        assert!(
+            matches!(
+                events.as_slice(),
+                [
+                    BrainEvent::Update { envelope: a, update: Update::Ready(Action::Inspect { .. }) },
+                    BrainEvent::Update { envelope: b, update: Update::Ready(Action::Inspect { .. }) },
+                ] if a.command_id == "first" && a.observation_id == Some(1)
+                    && b.command_id == "next" && b.observation_id == Some(42)
+            ),
+            "{events:?}"
+        );
+        server.await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn desktop_chat_keeps_click_protection_through_an_unchanged_inspection_or_wait() {
+    for (name, args, changed) in [
+        ("inspect", "{}", false),
+        ("wait", r#"{"ms":40}"#, false),
+        ("inspect", "{}", true),
+        ("wait", r#"{"ms":40}"#, true),
+    ] {
+        let listener = bind().await;
+        let mut profile = profile(&listener, "openai-compat");
+        profile.model = Some("openai/gpt-6-luna".into());
+        let model = brain::build(&profile, None).unwrap();
+        let server = tokio::spawn(async move {
+            let click = |id| chat_tool(id, "click", r#"{"target":{"point":{"x":0.4,"y":0.2}}}"#);
+            for call in [
+                click("save"),
+                chat_tool("check", name, args),
+                click("again"),
+            ] {
+                Request::read(&listener)
+                    .await
+                    .chat(&[call], "tool_calls")
+                    .await;
+            }
+            if changed {
+                return;
+            }
+            let retry = Request::read(&listener).await;
+            let body = retry.json();
+            let tool = body["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|m| m["tool_call_id"] == "again")
+                .unwrap();
+            let result: Value = serde_json::from_str(tool["content"].as_str().unwrap()).unwrap();
+            assert_eq!(result["code"], "DUPLICATE_CLICK");
+            assert_eq!(result["executed"], false);
+            retry.chat(&[json!({"content":"checked"})], "stop").await;
+        });
+        let events = run(
+            &*model,
+            vec![
+                frame(3, 64, 64),
+                BrainInput::Text("save".into()),
+                same_screen_with_id(4),
+                feedback("save", executed()),
+                if changed {
+                    frame(5, 64, 64)
+                } else {
+                    same_screen_with_id(5)
+                },
+                feedback("check", executed()),
+            ],
+        )
+        .await;
+        let sent: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                BrainEvent::Update {
+                    envelope,
+                    update: Update::Ready(Action::Click { .. }),
+                } => Some(envelope.command_id.as_str()),
+                _ => None,
+            })
+            .collect();
+        if changed {
+            assert_eq!(sent, ["save", "again"]);
+        } else {
+            assert_eq!(sent, ["save"]);
+            assert_eq!(events.last(), Some(&BrainEvent::Finished));
+        }
+        server.await.unwrap();
+    }
+}
+
 #[tokio::test]
 async fn desktop_chat_rejects_multiple_actions_against_one_screenshot() {
     let listener = bind().await;

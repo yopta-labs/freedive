@@ -2544,6 +2544,59 @@ impl Verify for OfflineVerifier {
 }
 
 #[tokio::test]
+async fn studio_pauses_for_no_progress_when_the_model_repeats_an_unchanged_inspection() {
+    let responses = (0..4)
+        .map(|i| {
+            serde_json::json!({"choices":[{
+                "message":{"role":"assistant","tool_calls":[{
+                    "id":format!("inspect-{i}"),"type":"function",
+                    "function":{"name":"inspect","arguments":"{}"}
+                }]},
+                "finish_reason":"tool_calls"
+            }]})
+        })
+        .collect();
+    let (endpoint, server) = fixture::http(responses).await;
+    let mut profile = fixture::profile("openai-compat", Some(endpoint));
+    profile.model = Some("openai/gpt-6-luna".into());
+    let io = Arc::new(Harness {
+        capabilities: ModelCapabilities {
+            speech_input: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    let mic = Arc::new(freedive::audio::MockAudio::new());
+    let mut bundle = models(&io);
+    bundle.brain = brain::build(&profile, None).unwrap();
+    let owner = ControlHandle::start_with_runtime(
+        config(),
+        io.clone(),
+        io.clone(),
+        Some(mic.clone()),
+        bundle,
+        ControlRuntime {
+            local_voice_events: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(owner.status().await.unwrap().state, SessionState::Listening);
+    owner.command("check the window".into()).await.unwrap();
+    let paused = wait_for(SessionState::Paused, &owner).await;
+    assert_eq!(paused.pause_cause, Some(PauseCause::NoProgress));
+    assert!(!paused.error_pause);
+    assert!(io.applied.lock().unwrap().is_empty());
+    assert!(mic.push_capture(vec![0; 320]).is_err());
+    assert_eq!(server.await.unwrap().len(), 4);
+    owner.resume().await.unwrap();
+    assert_eq!(owner.status().await.unwrap().state, SessionState::Listening);
+    mic.push_capture(vec![0; 320]).unwrap();
+    owner.stop().await.unwrap();
+}
+
+#[tokio::test]
 async fn studio_stops_after_three_rejected_tools_without_paying_for_another_retry() {
     let io = Arc::new(Harness::default());
     let owner = ControlHandle::start_with_runtime(

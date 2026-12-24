@@ -19,7 +19,7 @@ use super::{
 use crate::{
     config::{EpochSnapshot, ProviderCacheConfig},
     context::BudgetAction,
-    control::{Evidence, ResultMsg, Update},
+    control::{Action, Evidence, ResultMsg, Update},
     models::{
         Brain, BrainEvent, BrainInput, CapabilityRole, Ctx, Input, ModelError, Output,
         ProfileConfig, Verdict,
@@ -339,12 +339,53 @@ struct Transcript {
     response: Option<ResponseBinding>,
     messages: Vec<Value>,
     pending: Vec<Call>,
+    readback: Option<Box<Readback>>,
     finish_rule: FinishOnSuccess,
     results: Vec<Value>,
     scene: Scene,
     seq: u64,
     generation: Option<u64>,
     completed: usize,
+}
+
+struct Readback {
+    image: u128,
+    action: Update,
+    click: Option<Update>,
+}
+
+impl Readback {
+    fn pending(
+        image: Option<&str>,
+        updates: &[Update],
+        click: Option<Update>,
+    ) -> Option<Box<Self>> {
+        let [action] = updates else { return None };
+        match action {
+            Update::Ready(Action::Inspect { .. }) => {}
+            Update::Ready(Action::Wait(_)) if click.is_some() => {}
+            _ => return None,
+        }
+        Some(Box::new(Self {
+            image: xxhash_rust::xxh3::xxh3_128(image?.as_bytes()),
+            action: action.clone(),
+            click,
+        }))
+    }
+
+    fn unchanged(&self, item: &BrainInput, image: Option<&str>) -> bool {
+        matches!(
+            item,
+            BrainInput::ToolResult {
+                result: ResultMsg::Executed { .. },
+                ..
+            }
+        ) && image.is_some_and(|s| xxhash_rust::xxh3::xxh3_128(s.as_bytes()) == self.image)
+    }
+
+    fn repeats_inspection(&self, updates: &[Update]) -> bool {
+        matches!(updates, [next @ Update::Ready(Action::Inspect { .. })] if next == &self.action)
+    }
 }
 
 /// Only items enter replay. Each attempt attaches the live frame to a fresh payload.
@@ -453,6 +494,7 @@ impl Transcript {
             self.messages.truncate(self.completed);
             self.epoch.abort_staged();
             self.pending.clear();
+            self.readback = None;
             self.finish_rule = FinishOnSuccess::Never;
             self.results.clear();
             self.generation = Some(generation);
@@ -543,6 +585,7 @@ impl Transcript {
         }
         if installed || rotated {
             self.still = config.still;
+            self.readback = None;
             self.messages.clear();
             self.completed = 0;
             self.replay_bytes = self.projection.as_ref().map_or(0, |s| s.summary.len());
@@ -563,6 +606,7 @@ impl Transcript {
     }
 
     fn commit(&mut self) {
+        self.readback = None;
         if self.response.is_some() {
             let items = &self.messages[self.completed..];
             self.replay_bytes += serde_json::to_vec(items).expect("JSON values").len();
@@ -630,7 +674,7 @@ impl Transcript {
                 ResultMsg::Executed { .. } if next.name == "inspect" => {
                     payload["status"] = json!("observed");
                     payload["guidance"] = json!(
-                        "Inspection is read-only. Nothing was changed. Check the visible state and perform any remaining requested actions before reporting success."
+                        "Inspection is read-only. Nothing was changed. Compare the visible result with every requested value. If all match, reply without tools now. Do not click or inspect again to reconfirm a visible success. Complete only distinct remaining steps. If uncertain, say what remains unconfirmed."
                     );
                 }
                 ResultMsg::Verified(Evidence {
@@ -820,9 +864,15 @@ impl<C: Codec> Client<C> {
     ) -> Result<(), ModelError> {
         let config = &self.config;
         let mut recovery = Recovery::default();
-        let last_click = C::CHAT
+        let desktop = C::CHAT && config.desktop_chat();
+        let unchanged = history
+            .readback
+            .as_deref()
+            .filter(|prior| desktop && prior.unchanged(item, turn.image.as_deref()));
+        let last_click = desktop
             .then(|| history.last_sent_click(item, config))
-            .flatten();
+            .flatten()
+            .or_else(|| unchanged.and_then(|prior| prior.click.clone()));
         let (calls, updates, finish_rule, text) = loop {
             let reply = match self
                 .complete(ctx, history, recovery.attempts() > 0, &turn, events)
@@ -861,13 +911,15 @@ impl<C: Codec> Client<C> {
                 config.still,
             ) {
                 Ok((updates, finish)) => {
-                    let (code, reason) = if C::CHAT
-                        && config.desktop_chat()
-                        && reply.calls.len() > 1
-                    {
+                    let (code, reason) = if desktop && reply.calls.len() > 1 {
                         (
                             "MULTIPLE_CALLS",
                             "Nothing was executed. Send a single tool call, then inspect the updated screenshot.",
+                        )
+                    } else if unchanged.is_some_and(|prior| prior.repeats_inspection(&updates)) {
+                        (
+                            "UNCHANGED_SCREEN",
+                            "This inspection already returned the same screen. No new action was taken. If the requested state is visible, finish with a short answer and no tools. Otherwise perform a distinct remaining step or state what is uncertain. Never repeat a possible submission.",
                         )
                     } else if last_click.as_ref().is_some_and(|last| {
                         updates
@@ -876,12 +928,15 @@ impl<C: Codec> Client<C> {
                     }) {
                         (
                             "DUPLICATE_CLICK",
-                            "The previous click was already sent here. No new actions were executed. If the intended field is focused, use the text tool. Do not shift the click slightly or repeat a submission. If a distinct second click is necessary, inspect the target first.",
+                            "The previous click was already sent here. No new actions were executed. If the intended field is focused, use the text tool. Do not shift the click slightly or repeat a submission. If the requested state is visible, answer without tools.",
                         )
                     } else {
                         break (reply.calls, updates, finish, reply.text);
                     };
-                    recovery.retry(ModelError::Protocol(code.into()))?;
+                    recovery.retry(match code {
+                        "DUPLICATE_CLICK" | "UNCHANGED_SCREEN" => ModelError::NoProgress,
+                        _ => ModelError::Protocol(code.into()),
+                    })?;
                     let feedback = json!({
                         "status":"skipped","code":code,"executed":false,"reason":reason
                     });
@@ -915,6 +970,11 @@ impl<C: Codec> Client<C> {
         };
         history.epoch.accepted(events).await?;
         turn.check_response(&history.epoch)?;
+        history.readback = if desktop {
+            Readback::pending(turn.image.as_deref(), &updates, last_click)
+        } else {
+            None
+        };
         history.stage(item, &text);
         history.scene = turn.scene;
         history.messages.extend(turn.items);

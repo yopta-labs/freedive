@@ -666,6 +666,11 @@ impl Owner {
             self.stop_playback().await;
             self.report_error(error);
         } else {
+            if matches!(error, DialogueError::Model(ModelError::NoProgress)) {
+                self.status
+                    .pause_cause
+                    .get_or_insert(PauseCause::NoProgress);
+            }
             self.pause_failure(error, detail).await;
         }
     }
