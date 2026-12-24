@@ -11,6 +11,7 @@ pub(crate) mod ollama;
 pub(crate) mod openai_compat;
 pub(crate) mod qwen_omni_realtime;
 pub(crate) mod responses;
+pub(super) mod screen_labels;
 pub(super) mod tools;
 pub(super) mod trace;
 pub(super) mod transport;

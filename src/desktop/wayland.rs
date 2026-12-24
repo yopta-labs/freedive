@@ -1734,7 +1734,7 @@ impl Driver for CaptureDriver {
     fn key(&self, _: &str, _: bool) -> Result<(), DesktopError> {
         Err(unavailable())
     }
-    async fn type_text(&self, _: &str) -> Result<(), DesktopError> {
+    async fn type_text(&self, _: u64, _: &str) -> Result<(), DesktopError> {
         Err(unavailable())
     }
     fn input_events(&self) -> BoxStream<'static, Result<InputEvent, DesktopError>> {

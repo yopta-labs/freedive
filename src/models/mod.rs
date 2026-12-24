@@ -503,6 +503,20 @@ pub enum ModelError {
     Cancelled,
 }
 
+impl ModelError {
+    // Для подсказок интерфейса учитываем также известные коды внутри успешного HTTP-ответа.
+    pub fn http_status(&self) -> Option<u16> {
+        match self {
+            Self::Http { status, .. } => Some(*status),
+            Self::Rpc {
+                code: code @ (401 | 402 | 403 | 404 | 429),
+                ..
+            } => Some(*code as u16),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RoutingConfig {
@@ -541,6 +555,8 @@ pub struct ProfileConfig {
     pub lifecycle: Option<crate::models::LifecycleCapabilities>,
     pub thinking: Option<bool>,
     pub reasoning_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_tier: Option<crate::config::ServiceTier>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_secs: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

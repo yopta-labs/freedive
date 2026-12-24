@@ -38,6 +38,7 @@ mod doctor;
 mod headless;
 mod interactive;
 mod latency;
+mod studio;
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
@@ -57,7 +58,8 @@ fn needs_appkit(cli: &Cli) -> bool {
             ..
         }) => !print_config && !headless && !resident,
         Some(Command::Run { headless, .. }) => !headless,
-        Some(Command::Doctor { .. })
+        Some(Command::Studio)
+        | Some(Command::Doctor { .. })
         | Some(Command::SelfCheck)
         | Some(Command::Daemon(freedive::cli::DaemonCommand::Run)) => true,
         Some(Command::Bench { gui, .. }) => *gui,
@@ -210,7 +212,7 @@ fn configure_host_roles(
 
 fn bind_runtime(
     app: &AppConfig,
-    store: &EnvFileStore,
+    store: &dyn CredentialsStore,
     ledger: Arc<JsonlLedger>,
 ) -> Result<(ModelBundle, ControlRuntime, DecisionPlan), ModelError> {
     let plan = RoutePlan::resolve(app, &Catalog::builtin())?;
@@ -273,6 +275,7 @@ async fn launch(
     config_path: PathBuf,
     attached: bool,
     auto_hud: bool,
+    credentials: Option<&dyn CredentialsStore>,
 ) -> Result<DesktopRuntime, Error> {
     let external = app.surface.source == freedive::config::SurfaceSource::External;
     let resident = matches!(command, Command::Daemon(DaemonCommand::Run));
@@ -287,6 +290,10 @@ async fn launch(
     let mcp = matches!(command, Command::Mcp { .. });
     if resident || mcp {
         configure_host_roles(&mut app, &store, mcp)?;
+    }
+    let store = credentials.unwrap_or(&store);
+    if matches!(command, Command::Studio) {
+        studio::check_provider(&app, store).await?;
     }
     #[cfg(target_os = "linux")]
     if let Some(gap_ms) = app.control.x11_repeat_key_gap_ms {
@@ -318,13 +325,19 @@ async fn launch(
         } else {
             linux_desktop(command, &app.control)?
         };
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "macos")]
+        let native = if matches!(command, Command::Studio) {
+            studio::preflight::desktop(&app).await?
+        } else {
+            desktop::platform_desktop()?
+        };
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         let native = desktop::platform_desktop()?;
         native
     };
     desktop.configure_exclusions(&app.privacy.excluded_apps)?;
     if !local {
-        let models = freedive::models::routing::build_models_for_app(&app, &store)?;
+        let models = freedive::models::routing::build_models_for_app(&app, store)?;
         return Ok(DesktopRuntime {
             desktop,
             models,
@@ -332,7 +345,9 @@ async fn launch(
         });
     }
     let ledger = Arc::new(JsonlLedger::new(root.join("telemetry"))?);
-    let (mut models, runtime, decision) = bind_runtime(&app, &store, ledger.clone())?;
+    let (mut models, mut runtime, decision) = bind_runtime(&app, store, ledger.clone())?;
+    runtime.local_voice_events = matches!(command, Command::Studio);
+    runtime.tool_repaint_delay = std::time::Duration::from_millis(80);
     if matches!(command, Command::Run { dev: true, .. }) {
         models.brain = freedive::models::brain::with_standalone_trace(models.brain);
     }
@@ -352,7 +367,8 @@ async fn launch(
             Err(error) => return Err(error.into()),
         }
     };
-    let (audio, recording) = if resident || matches!(command, Command::Run { .. }) {
+    let (audio, recording) = if resident || matches!(command, Command::Run { .. } | Command::Studio)
+    {
         let audio_tap = audio::AudioTap::new();
         let audio = if !matches!(
             command,
@@ -635,6 +651,7 @@ impl LocalDaemonProcess {
             self.config_path.clone(),
             false,
             self.hud_args.iter().any(|arg| arg == "--hud"),
+            None,
         )
         .await
         .inspect_err(|e| bootstrap.fail(StartupStage::DesktopInit, e.as_ref()))?;
@@ -1054,6 +1071,9 @@ fn record_error(cli: &Cli, code: &str, message: &str) -> Result<(), Error> {
 }
 
 async fn execute(mut cli: Cli, bootstrap: &mut Bootstrap) -> Result<(), Error> {
+    if matches!(cli.command, Some(Command::Studio)) {
+        return studio::run(&cli).await;
+    }
     #[cfg(target_os = "linux")]
     let requested_session = cli.session.map(|s| match s {
         freedive::session::Session::X11 => "x11".to_owned(),
@@ -1358,6 +1378,7 @@ async fn execute(mut cli: Cli, bootstrap: &mut Bootstrap) -> Result<(), Error> {
         config_path,
         attached.is_some(),
         cli.hud.is_some(),
+        None,
     )
     .await?;
     let panel = server.as_ref().map(DaemonServer::run_background);
@@ -1424,6 +1445,7 @@ fn start(cli: Cli, mut bootstrap: Bootstrap) -> Result<(), Error> {
         cli.command,
         Some(
             Command::Daemon(DaemonCommand::Run)
+                | Command::Studio
                 | Command::Run { .. }
                 | Command::Mcp { .. }
                 | Command::Bench { .. }

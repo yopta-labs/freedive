@@ -1378,7 +1378,12 @@ fn ax_worker_retains_native_capacity_until_the_query_really_returns() {
     let entry = function_body(ax, "async fn text_entry(");
     assert!(entry.contains(".run(STATELESS_TIMEOUT,"));
     assert!(entry.contains("native(&ENTRY,"));
-    assert!(entry.contains("unwrap_or(TextEntryEvidence::Unavailable)"));
+    assert!(entry.contains("unwrap_or(Err(ProtectedEntryReason::QueryFailed))"));
+    assert!(entry.contains("checked_entry(sample, expected)"));
+    let checked = function_body(ax, "fn checked_entry(");
+    assert!(checked.contains("reason.evidence().sampled_in(None)"));
+    assert!(checked.contains("target != window") && checked.contains("RefusalCode::StaleTarget"));
+    assert!(checked.contains("evidence.sampled_in(Some(window))"));
 }
 
 #[test]

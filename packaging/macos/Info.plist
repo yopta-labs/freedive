@@ -19,8 +19,10 @@
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleShortVersionString</key>
-    <string>@VERSION@</string>
+    <string>@BUNDLE_VERSION@</string>
     <key>CFBundleVersion</key>
+    <string>@BUNDLE_VERSION@</string>
+    <key>FreeDiveRelease</key>
     <string>@VERSION@</string>
     <key>LSMinimumSystemVersion</key>
     <string>11.0</string>

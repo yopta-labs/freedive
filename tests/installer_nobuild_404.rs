@@ -98,3 +98,60 @@ async fn no_build_on_archive_404_preserves_the_executable_without_running_cargo(
     assert_eq!(mode & 0o7777, 0o751);
     assert_eq!(fs::read_dir(&bin).unwrap().count(), 1);
 }
+
+#[test]
+fn source_build_uses_the_published_tag_or_stops() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path();
+    for (name, body) in [
+        (
+            "curl",
+            r#"case "$*" in
+    *redirect_url*) printf '%s' "$TEST_LOCATION" ;;
+    *) printf '404'; exit 22 ;;
+esac"#,
+        ),
+        (
+            "cargo",
+            r#"printf '%s\n' "$@" > "$HOME/arguments"
+while [ "$1" != --root ]; do shift; done
+mkdir -p "$2/bin"
+printf 'test' > "$2/bin/freedive""#,
+        ),
+    ] {
+        let exe = home.join(name);
+        fs::write(&exe, format!("#!/bin/sh\nset -eu\n{body}\n")).unwrap();
+        fs::set_permissions(exe, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let latest = |location: &str| {
+        std::process::Command::new("/bin/sh")
+            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/install.sh"))
+            .current_dir(home)
+            .env_clear()
+            .env("HOME", home)
+            .env(
+                "PATH",
+                join_paths([home, Path::new("/usr/bin"), Path::new("/bin")]).unwrap(),
+            )
+            .env("TEST_LOCATION", location)
+            .output()
+            .unwrap()
+    };
+    let tags = "https://github.com/yopta-labs/freedive/releases/tag";
+    let args = home.join("arguments");
+    for bad in [
+        "https://example.org/releases/tag/v1.0.0",
+        &format!("{tags}/main"),
+        "",
+    ] {
+        assert!(!latest(bad).status.success());
+        assert!(!args.exists());
+    }
+    let output = latest(&format!("{tags}/v1.0.0"));
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        fs::read_to_string(args)
+            .unwrap()
+            .contains("\n--tag\nv1.0.0\n")
+    );
+}

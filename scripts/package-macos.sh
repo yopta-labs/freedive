@@ -18,8 +18,9 @@ version=$(awk '
     /^\[/ { package = ($1 == "[package]") }
     package && /^version[[:space:]]*=/ { split($0, fields, "\""); print fields[2]; exit }
 ' "$root/Cargo.toml")
-printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || fail 'Проверьте версию в Cargo.toml.'
+printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?$' || fail 'Проверьте версию в Cargo.toml.'
 
+[ "$("$binary" --version)" = "freedive $version" ] || fail "Версия CLI должна совпадать с Cargo.toml ($version)."
 mkdir -p "$output"
 output=$(CDPATH='' cd "$output" && pwd -P)
 stage=$(mktemp -d "$output/.freedive.XXXXXXXX")
@@ -32,15 +33,18 @@ info="$app/Contents/Info.plist"
 dmg="FreeDive-$version-arm64.dmg"
 archive=freedive-aarch64-apple-darwin.tar.gz
 mkdir -p "$bin" "$resources"
-sed "s/@VERSION@/$version/g" "$mac/Info.plist" > "$info"
+sed "s/@VERSION@/$version/g; s/@BUNDLE_VERSION@/${version%%-*}/g" "$mac/Info.plist" > "$info"
 plutil -lint "$info"
 minimum=$(plutil -extract LSMinimumSystemVersion raw "$info")
 identifier=$(plutil -extract CFBundleIdentifier raw "$info")
 install -m 755 "$binary" "$bin/freedive"
+install -m 644 "$root/docs/reaction.html" "$resources/"
+install -m 644 "$root/docs/reaction.html" "$resources/practice.html"
 install -m 644 "$root/LICENSE-MIT" "$root/LICENSE-APACHE" "$root/NOTICE" "$resources/"
 cp -R "$root/THIRD_PARTY_LICENSES" "$resources/"
 xcrun --sdk macosx clang -O2 -arch arm64 -mmacosx-version-min="$minimum" -fobjc-arc -fblocks \
-    -framework Foundation -framework AppKit "$mac/Launcher.m" -o "$bin/FreeDiveLauncher"
+    -framework Foundation -framework AppKit -framework CoreGraphics -framework Security -framework AVFoundation \
+    "$mac/Launcher.m" "$mac/VoicePanel.m" "$mac/VoiceProcess.m" "$mac/VoiceKeychain.m" -o "$bin/FreeDiveLauncher"
 xcrun --sdk macosx swiftc "$mac/Icon.swift" -o "$stage/icon"
 "$stage/icon" "$stage/FreeDive.iconset"
 iconutil -c icns "$stage/FreeDive.iconset" -o "$resources/FreeDive.icns"

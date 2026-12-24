@@ -1,0 +1,290 @@
+{
+  "date": "2026-12-24",
+  "scenario": "freedive-reaction-v1",
+  "freehand": "0.0.5",
+  "viewport_css_px": [
+    1280,
+    720
+  ],
+  "backend": "headless Chromium via playwright-core, virtual input, pixel matching, client_managed",
+  "versions": {
+    "0.1.0": {
+      "actor": "other",
+      "count": 20,
+      "rows": [
+        {
+          "elapsed_ms": 223.3,
+          "misses": 0,
+          "x": 317,
+          "y": 63
+        },
+        {
+          "elapsed_ms": 165.3,
+          "misses": 0,
+          "x": 709,
+          "y": 141
+        },
+        {
+          "elapsed_ms": 155.1,
+          "misses": 0,
+          "x": 466,
+          "y": 26
+        },
+        {
+          "elapsed_ms": 196,
+          "misses": 0,
+          "x": 1068,
+          "y": 588
+        },
+        {
+          "elapsed_ms": 157.8,
+          "misses": 0,
+          "x": 1043,
+          "y": 301
+        },
+        {
+          "elapsed_ms": 167.2,
+          "misses": 0,
+          "x": 788,
+          "y": 511
+        },
+        {
+          "elapsed_ms": 177.6,
+          "misses": 0,
+          "x": 733,
+          "y": 64
+        },
+        {
+          "elapsed_ms": 192.3,
+          "misses": 0,
+          "x": 181,
+          "y": 563
+        },
+        {
+          "elapsed_ms": 185.1,
+          "misses": 0,
+          "x": 1129,
+          "y": 527
+        },
+        {
+          "elapsed_ms": 176.7,
+          "misses": 0,
+          "x": 677,
+          "y": 116
+        },
+        {
+          "elapsed_ms": 189.7,
+          "misses": 0,
+          "x": 1152,
+          "y": 488
+        },
+        {
+          "elapsed_ms": 182.9,
+          "misses": 0,
+          "x": 199,
+          "y": 493
+        },
+        {
+          "elapsed_ms": 177.2,
+          "misses": 0,
+          "x": 576,
+          "y": 47
+        },
+        {
+          "elapsed_ms": 180.8,
+          "misses": 0,
+          "x": 39,
+          "y": 323
+        },
+        {
+          "elapsed_ms": 190.5,
+          "misses": 0,
+          "x": 1015,
+          "y": 502
+        },
+        {
+          "elapsed_ms": 165.4,
+          "misses": 0,
+          "x": 835,
+          "y": 232
+        },
+        {
+          "elapsed_ms": 152.5,
+          "misses": 0,
+          "x": 720,
+          "y": 415
+        },
+        {
+          "elapsed_ms": 172.6,
+          "misses": 0,
+          "x": 1209,
+          "y": 272
+        },
+        {
+          "elapsed_ms": 185.1,
+          "misses": 0,
+          "x": 130,
+          "y": 123
+        },
+        {
+          "elapsed_ms": 170.7,
+          "misses": 0,
+          "x": 552,
+          "y": 85
+        }
+      ],
+      "screen": {
+        "dpr": 1,
+        "height": 651,
+        "width": 1280
+      },
+      "seed": 42,
+      "summary": {
+        "hits": 20,
+        "misses": 0,
+        "p50_ms": 177.2,
+        "p95_ms": 196,
+        "skipped": 0
+      }
+    },
+    "0.1.1-rc.2": {
+      "actor": "other",
+      "count": 20,
+      "rows": [
+        {
+          "elapsed_ms": 204.8,
+          "misses": 0,
+          "x": 317,
+          "y": 63
+        },
+        {
+          "elapsed_ms": 139.3,
+          "misses": 0,
+          "x": 709,
+          "y": 141
+        },
+        {
+          "elapsed_ms": 131.1,
+          "misses": 0,
+          "x": 466,
+          "y": 26
+        },
+        {
+          "elapsed_ms": 150.9,
+          "misses": 0,
+          "x": 1068,
+          "y": 588
+        },
+        {
+          "elapsed_ms": 132.8,
+          "misses": 0,
+          "x": 1043,
+          "y": 301
+        },
+        {
+          "elapsed_ms": 138.6,
+          "misses": 0,
+          "x": 788,
+          "y": 511
+        },
+        {
+          "elapsed_ms": 147.8,
+          "misses": 0,
+          "x": 733,
+          "y": 64
+        },
+        {
+          "elapsed_ms": 156.8,
+          "misses": 0,
+          "x": 181,
+          "y": 563
+        },
+        {
+          "elapsed_ms": 149.6,
+          "misses": 0,
+          "x": 1129,
+          "y": 527
+        },
+        {
+          "elapsed_ms": 148.2,
+          "misses": 0,
+          "x": 677,
+          "y": 116
+        },
+        {
+          "elapsed_ms": 146,
+          "misses": 0,
+          "x": 1152,
+          "y": 488
+        },
+        {
+          "elapsed_ms": 154.3,
+          "misses": 0,
+          "x": 199,
+          "y": 493
+        },
+        {
+          "elapsed_ms": 144.8,
+          "misses": 0,
+          "x": 576,
+          "y": 47
+        },
+        {
+          "elapsed_ms": 154.3,
+          "misses": 0,
+          "x": 39,
+          "y": 323
+        },
+        {
+          "elapsed_ms": 147.2,
+          "misses": 0,
+          "x": 1015,
+          "y": 502
+        },
+        {
+          "elapsed_ms": 133.5,
+          "misses": 0,
+          "x": 835,
+          "y": 232
+        },
+        {
+          "elapsed_ms": 134,
+          "misses": 0,
+          "x": 720,
+          "y": 415
+        },
+        {
+          "elapsed_ms": 149.7,
+          "misses": 0,
+          "x": 1209,
+          "y": 272
+        },
+        {
+          "elapsed_ms": 145.8,
+          "misses": 0,
+          "x": 130,
+          "y": 123
+        },
+        {
+          "elapsed_ms": 154.2,
+          "misses": 0,
+          "x": 552,
+          "y": 85
+        }
+      ],
+      "screen": {
+        "dpr": 1,
+        "height": 651,
+        "width": 1280
+      },
+      "seed": 42,
+      "summary": {
+        "hits": 20,
+        "misses": 0,
+        "p50_ms": 147.2,
+        "p95_ms": 156.8,
+        "skipped": 0
+      }
+    }
+  }
+}

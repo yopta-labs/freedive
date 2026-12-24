@@ -135,6 +135,9 @@ pub(super) trait Driver: Clone + Send + Sync + 'static {
     }
     fn click_count(&self, _count: u8) {}
     fn wheel(&self, delta: i32) -> Result<(), DesktopError>;
+    fn wheel_at(&self, delta: i32, _point: (i32, i32)) -> Result<(), DesktopError> {
+        self.wheel(delta)
+    }
     fn before_key_down(
         &self,
         _key: &str,
@@ -159,7 +162,11 @@ pub(super) trait Driver: Clone + Send + Sync + 'static {
     fn button_needs_release(&self, _button: MouseButton) -> bool {
         false
     }
-    fn type_text(&self, text: &str) -> impl Future<Output = Result<(), DesktopError>> + Send;
+    fn type_text(
+        &self,
+        observation_id: u64,
+        text: &str,
+    ) -> impl Future<Output = Result<(), DesktopError>> + Send;
     fn input_events(&self) -> BoxStream<'static, Result<InputEvent, DesktopError>>;
     fn review_scroll_owner(&self, _event: &InputEvent) -> Option<u64> {
         None
@@ -168,6 +175,13 @@ pub(super) trait Driver: Clone + Send + Sync + 'static {
         &self,
     ) -> impl Future<Output = Result<TextEntryEvidence, DesktopError>> + Send {
         async { Ok(TextEntryEvidence::Unavailable) }
+    }
+    fn button_point(
+        &self,
+        _observed: &Observation,
+        _label: &str,
+    ) -> impl Future<Output = Result<Option<NormPoint>, DesktopError>> + Send {
+        async { Ok(None) }
     }
     fn caps(&self) -> Capabilities;
     fn capture_backend(&self) -> Option<&'static str> {
@@ -225,6 +239,10 @@ impl Held {
 }
 
 impl DesktopCore {
+    pub(super) fn exclusions(&self) -> &[String] {
+        self.exclusions.get().map(Vec::as_slice).unwrap_or_default()
+    }
+
     pub(super) fn wheel(&self, delta: i32) {
         self.scroll.fetch_add(delta, Ordering::Relaxed);
     }
@@ -259,6 +277,20 @@ impl DesktopCore {
 
     pub(super) fn held(&self) -> Vec<Held> {
         self.held.lock().unwrap().clone()
+    }
+
+    pub(super) fn window_identity(&self, observation_id: u64) -> Option<WindowIdentity> {
+        self.history
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|slot| slot.meta.observation_id == observation_id)?
+            .identity
+            .clone()
+    }
+
+    pub(super) fn dispatched(&self) {
+        let _ = EDGE.try_with(|(_, _, sent)| sent.store(true, Ordering::Relaxed));
     }
 
     fn release(&self, driver: &impl Driver) -> Result<(), DesktopError> {
@@ -305,12 +337,7 @@ fn observe_inner(
         return Err(DesktopError::InvalidInput(format!("max_size {w}x{h}")));
     }
 
-    let apps = driver
-        .core()
-        .exclusions
-        .get()
-        .map(Vec::as_slice)
-        .unwrap_or_default();
+    let apps = driver.core().exclusions();
     let coverage = || {
         if driver.app_coverage(bounds, apps) != AppCoverage::Covered {
             return Err(DesktopError::Unavailable(
@@ -465,10 +492,6 @@ impl<D: Driver> Action<'_, D> {
         }
     }
 
-    fn dispatched(&self) {
-        let _ = EDGE.try_with(|(_, _, sent)| sent.store(true, Ordering::Relaxed));
-    }
-
     fn set(&self, input: Held, pressed: bool) -> Result<(), DesktopError> {
         self.set_at(input, pressed, None)
     }
@@ -498,7 +521,7 @@ impl<D: Driver> Action<'_, D> {
                     Held::Button(button) => self.driver.button_needs_release(*button),
                 };
             if needs_release {
-                self.dispatched();
+                self.driver.core().dispatched();
             }
             let mut held = self.driver.core().held.lock().unwrap();
             if !needs_release {
@@ -541,6 +564,7 @@ impl<D: Driver> Action<'_, D> {
         id: u64,
         target: (i32, i32),
         monitors: &[MonitorInfo],
+        click: bool,
     ) -> Result<(), DesktopError> {
         let Some((x, y, ..)) = self.driver.pointer()? else {
             return self.motion(target);
@@ -553,7 +577,7 @@ impl<D: Driver> Action<'_, D> {
         if dx.hypot(dy) <= 3.0 {
             return self.motion(target);
         }
-        self.travel(id, (x, y), target, monitors).await
+        self.travel(id, (x, y), target, monitors, click).await
     }
 
     async fn travel(
@@ -562,6 +586,7 @@ impl<D: Driver> Action<'_, D> {
         from: (i32, i32),
         to: (i32, i32),
         monitors: &[MonitorInfo],
+        click: bool,
     ) -> Result<(), DesktopError> {
         if from == to {
             return Ok(());
@@ -572,6 +597,8 @@ impl<D: Driver> Action<'_, D> {
         let duration_ms = match self.pacing {
             ActionPacing::Calm => duration_ms * 3 / 2,
             ActionPacing::Standard => duration_ms,
+            // Keep at least two scheduled motion samples for a point click. Drags retain their cadence.
+            ActionPacing::Fast if click => (duration_ms / 6).max(20),
             ActionPacing::Fast => duration_ms / 3,
         };
         let steps = (duration_ms * 60).div_ceil(1000).max(1);
@@ -633,7 +660,7 @@ impl<D: Driver> Action<'_, D> {
                 if sampled {
                     self.motion(target)?;
                 } else {
-                    self.glide_to(id, target, &monitors).await?;
+                    self.glide_to(id, target, &monitors, false).await?;
                 }
             }
             Primitive::Press { button } => {
@@ -650,7 +677,7 @@ impl<D: Driver> Action<'_, D> {
                     return Err(DesktopError::InvalidInput("count=0".into()));
                 }
                 let target = target_pixel(*point)?;
-                self.glide_to(id, target, &monitors).await?;
+                self.glide_to(id, target, &monitors, true).await?;
                 tokio::task::yield_now().await;
                 let (hover, hold) = match self.pacing {
                     ActionPacing::Calm => (300, 32),
@@ -671,28 +698,28 @@ impl<D: Driver> Action<'_, D> {
                     }
                     self.preflight().await?;
                     self.driver.click_count(i);
-                    self.set(Held::Button(*button), true)?;
+                    self.set_at(Held::Button(*button), true, Some(target))?;
                     let pressed = Instant::now();
                     next_press = pressed + Duration::from_millis(50);
                     self.wait_until(pressed + Duration::from_millis(hold))
                         .await?;
-                    self.set(Held::Button(*button), false)?;
+                    self.set_at(Held::Button(*button), false, Some(target))?;
                 }
                 self.driver.click_count(0);
             }
             Primitive::Drag { from, to, button } => {
                 let from = target_pixel(*from)?;
                 let to = target_pixel(*to)?;
-                self.glide_to(id, from, &monitors).await?;
+                self.glide_to(id, from, &monitors, false).await?;
                 self.preflight().await?;
                 self.set_at(Held::Button(*button), true, Some(from))?;
-                self.travel(id, from, to, &monitors).await?;
+                self.travel(id, from, to, &monitors, false).await?;
                 self.set_at(Held::Button(*button), false, Some(to))?;
             }
             Primitive::Scroll { target, delta } => {
                 let target = target_pixel(*target)?;
                 if !sampled {
-                    self.glide_to(id, target, &monitors).await?;
+                    self.glide_to(id, target, &monitors, false).await?;
                 }
                 tokio::task::yield_now().await;
                 self.check()?;
@@ -704,8 +731,8 @@ impl<D: Driver> Action<'_, D> {
                         self.resolve_current(id)?;
                     }
                     self.preflight().await?;
-                    self.driver.wheel(delta.signum())?;
-                    self.dispatched();
+                    self.driver.wheel_at(delta.signum(), target)?;
+                    self.driver.core().dispatched();
                     self.driver.core().wheel(delta.signum());
                 }
             }
@@ -732,7 +759,7 @@ impl<D: Driver> Action<'_, D> {
                     biased;
                     _ = self.token.cancelled() => return Err(DesktopError::Cancelled),
                     _ = self.interrupted.cancelled() => return Err(DesktopError::Cancelled),
-                    result = self.driver.type_text(text) => result?,
+                    result = self.driver.type_text(id, text) => result?,
                 }
             }
         }
@@ -841,14 +868,7 @@ impl<D: Driver> DesktopBackend for D {
     }
 
     fn window_identity(&self, frame: &Observation) -> Option<WindowIdentity> {
-        self.core()
-            .history
-            .lock()
-            .unwrap()
-            .iter()
-            .find(|slot| slot.meta.observation_id == frame.observation_id)?
-            .identity
-            .clone()
+        self.core().window_identity(frame.observation_id)
     }
 
     fn hit_window(
@@ -955,6 +975,14 @@ impl<D: Driver> DesktopBackend for D {
 
     fn text_entry_evidence(&self) -> BoxFuture<'_, Result<TextEntryEvidence, DesktopError>> {
         Box::pin(Driver::text_entry_evidence(self))
+    }
+
+    fn named_button<'a>(
+        &'a self,
+        observed: &'a Observation,
+        label: &'a str,
+    ) -> BoxFuture<'a, Result<Option<NormPoint>, DesktopError>> {
+        Box::pin(self.button_point(observed, label))
     }
 
     fn release_all_inputs(&self) -> BoxFuture<'_, Result<(), DesktopError>> {
@@ -1104,7 +1132,7 @@ mod tests {
         fn key_needs_release(&self, _: &str) -> bool {
             self.modifier_down.load(Ordering::Relaxed)
         }
-        async fn type_text(&self, _: &str) -> Result<(), DesktopError> {
+        async fn type_text(&self, _: u64, _: &str) -> Result<(), DesktopError> {
             unreachable!()
         }
         fn input_events(&self) -> BoxStream<'static, Result<InputEvent, DesktopError>> {
@@ -1143,11 +1171,13 @@ mod tests {
     }
 
     type ButtonEvent = (&'static str, MouseButton, bool, Option<(i32, i32)>);
+    type WheelEvent = (i32, (i32, i32));
 
     #[derive(Clone, Default)]
     struct RecordedDrag {
         desktop: FakeDesktop,
         events: Arc<Mutex<Vec<ButtonEvent>>>,
+        wheel_events: Arc<Mutex<Vec<WheelEvent>>>,
     }
 
     impl Driver for RecordedDrag {
@@ -1194,10 +1224,14 @@ mod tests {
         fn wheel(&self, _: i32) -> Result<(), DesktopError> {
             unreachable!()
         }
+        fn wheel_at(&self, delta: i32, point: (i32, i32)) -> Result<(), DesktopError> {
+            self.wheel_events.lock().unwrap().push((delta, point));
+            Ok(())
+        }
         fn key(&self, _: &str, _: bool) -> Result<(), DesktopError> {
             unreachable!()
         }
-        async fn type_text(&self, _: &str) -> Result<(), DesktopError> {
+        async fn type_text(&self, _: u64, _: &str) -> Result<(), DesktopError> {
             unreachable!()
         }
         fn input_events(&self) -> BoxStream<'static, Result<InputEvent, DesktopError>> {
@@ -1206,6 +1240,41 @@ mod tests {
         fn caps(&self) -> Capabilities {
             self.desktop.caps()
         }
+    }
+
+    #[tokio::test]
+    async fn click_and_scroll_keep_the_resolved_target_when_the_cursor_lags() {
+        let driver = RecordedDrag::default();
+        let frame = driver.observe(CaptureRequest::default()).await.unwrap();
+        let point = NormPoint { x: 0.25, y: 0.5 };
+        let target = point.to_pixel(frame.bounds).unwrap();
+        let button = MouseButton::Left;
+        for action in [
+            Primitive::Click {
+                point,
+                button,
+                count: 2,
+            },
+            Primitive::Scroll {
+                target: point,
+                delta: -2,
+            },
+        ] {
+            driver
+                .apply_paced(
+                    frame.observation_id,
+                    action,
+                    ActionPacing::Fast,
+                    CancellationToken::new(),
+                )
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            *driver.events.lock().unwrap(),
+            [true, false, true, false].map(|down| ("button_at", button, down, Some(target)))
+        );
+        assert_eq!(*driver.wheel_events.lock().unwrap(), [(-1, target); 2]);
     }
 
     #[tokio::test]

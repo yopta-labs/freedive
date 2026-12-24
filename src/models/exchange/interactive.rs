@@ -92,7 +92,7 @@ impl From<Value> for Frames {
 pub(in crate::models) enum Completion {
     Completed,
     Cancelled,
-    Failed,
+    Failed(ModelError),
     Tools(Vec<ToolCall>),
 }
 

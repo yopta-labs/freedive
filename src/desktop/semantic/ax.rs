@@ -52,27 +52,55 @@ async fn native<T: Send + 'static>(
         .map_err(|_| DesktopError::Backend("AX worker stopped".into()))?
 }
 
-// Existing admission, per-character and per-key probes bypass the coordinator.
-// Give them the same bounded execution and never convert a failure into NoValue.
-pub(in crate::desktop) async fn text_entry(apps: &[String]) -> TextEntryEvidence {
-    static DRIVER: LazyLock<Capacity> = LazyLock::new(Capacity::default);
-    let bundle = !apps.is_empty();
-    let evidence = DRIVER
+// Поиск кнопки делит единственный нативный поток обхода с семантическим снимком.
+pub(in crate::desktop) async fn button_query<T: Send + 'static>(
+    query: impl FnOnce(Instant) -> Result<T, DesktopError> + Send + 'static,
+) -> Result<T, DesktopError> {
+    static BUTTON: LazyLock<Capacity> = LazyLock::new(Capacity::default);
+    let deadline = Instant::now() + STATELESS_TIMEOUT;
+    BUTTON
         .run(STATELESS_TIMEOUT, || {
-            Box::pin(native(&ENTRY, HelperKind::SemanticEntry, move || {
-                Ok(accessibility::entry(bundle)
-                    .map(|(evidence, _)| evidence)
-                    .unwrap_or_else(ProtectedEntryReason::evidence))
+            Box::pin(native(&SNAPSHOT, HelperKind::SemanticSnapshot, move || {
+                query(deadline)
             }))
         })
         .await
-        .unwrap_or(TextEntryEvidence::Unavailable);
-    if let TextEntryEvidence::UnknownFocus { application, .. } = &evidence
-        && app_excluded(apps, || Some(application))
-    {
-        return TextEntryEvidence::Unavailable;
+}
+
+// Existing admission, per-character and per-key probes bypass the coordinator.
+// Give them the same bounded execution and never convert a failure into NoValue.
+pub(in crate::desktop) async fn text_entry(
+    apps: &[String],
+    expected: Option<&WindowIdentity>,
+) -> Result<TextEntryEvidence, DesktopError> {
+    static DRIVER: LazyLock<Capacity> = LazyLock::new(Capacity::default);
+    let apps = apps.to_vec();
+    let sample = DRIVER
+        .run(STATELESS_TIMEOUT, || {
+            Box::pin(native(&ENTRY, HelperKind::SemanticEntry, move || {
+                Ok(accessibility::entry(&apps))
+            }))
+        })
+        .await
+        .unwrap_or(Err(ProtectedEntryReason::QueryFailed));
+    checked_entry(sample, expected)
+}
+
+fn checked_entry(
+    sample: Result<(TextEntryEvidence, WindowIdentity), ProtectedEntryReason>,
+    expected: Option<&WindowIdentity>,
+) -> Result<TextEntryEvidence, DesktopError> {
+    let (evidence, window) = match sample {
+        Ok(sample) => sample,
+        Err(reason) => return Ok(reason.evidence().sampled_in(None)),
+    };
+    // Состояние Clear в другом окне не разрешает продолжать начатую диктовку.
+    if expected.is_some_and(|target| *target != window) {
+        return Err(DesktopError::Preflight(
+            crate::control::RefusalCode::StaleTarget,
+        ));
     }
-    evidence
+    Ok(evidence.sampled_in(Some(window)))
 }
 
 fn evidence(
@@ -126,7 +154,7 @@ impl SemanticProvider for Ax {
         Box::pin(native(&ENTRY, HelperKind::SemanticEntry, move || {
             Ok(evidence(
                 origin.elapsed().as_micros() as u64,
-                accessibility::entry(false),
+                accessibility::entry(&[]),
             ))
         }))
     }
@@ -256,6 +284,88 @@ mod tests {
             process_id: Some(7),
             lifetime: None,
         }
+    }
+
+    #[tokio::test]
+    async fn dictation_stops_before_a_character_reaches_another_clear_window() {
+        let initial = window();
+        for changed in [
+            WindowIdentity {
+                id: "43".into(),
+                ..window()
+            },
+            WindowIdentity {
+                process_id: Some(8),
+                ..window()
+            },
+            WindowIdentity {
+                app: Some("other".into()),
+                ..window()
+            },
+        ] {
+            let mut samples = [initial.clone(), changed].into_iter();
+            let mut posted = String::new();
+            let result = protected::type_text(
+                "абв",
+                || {
+                    std::future::ready(checked_entry(
+                        Ok((TextEntryEvidence::Clear, samples.next().unwrap())),
+                        Some(&initial),
+                    ))
+                },
+                |ch| {
+                    posted.push(ch);
+                    Ok(())
+                },
+            )
+            .await;
+            assert!(matches!(
+                result,
+                Err(DesktopError::Preflight(
+                    crate::control::RefusalCode::StaleTarget
+                ))
+            ));
+            assert_eq!(posted, "а");
+        }
+    }
+
+    #[tokio::test]
+    async fn dictation_allows_stable_focus_and_rejects_an_unavailable_probe() {
+        let initial = window();
+        let mut samples = [
+            Ok((TextEntryEvidence::Clear, initial.clone())),
+            Ok((TextEntryEvidence::Clear, initial.clone())),
+            Err(ProtectedEntryReason::QueryFailed),
+        ]
+        .into_iter();
+        let mut posted = String::new();
+        let result = protected::type_text(
+            "abc",
+            || std::future::ready(checked_entry(samples.next().unwrap(), Some(&initial))),
+            |ch| {
+                posted.push(ch);
+                Ok(())
+            },
+        )
+        .await;
+        assert!(result.is_err());
+        assert_eq!(posted, "ab");
+    }
+
+    #[tokio::test]
+    async fn policy_receives_the_ax_window_instead_of_the_capture_fallback() {
+        TextEntryEvidence::with_probe(async {
+            let fallback = WindowIdentity {
+                id: "43".into(),
+                ..window()
+            };
+            checked_entry(Ok((TextEntryEvidence::Clear, window())), None).unwrap();
+            assert_eq!(
+                TextEntryEvidence::sampled_window(Some(fallback)),
+                Some(window())
+            );
+        })
+        .await;
     }
 
     fn builder(limits: SnapshotLimits) -> SnapshotBuilder {

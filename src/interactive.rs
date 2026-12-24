@@ -116,6 +116,7 @@ pub async fn run(
                     stdout.flush()?;
                     writing = true;
                 }
+                SessionEvent::Transcript(_) | SessionEvent::Voice(_) | SessionEvent::SpeechStopped(_) | SessionEvent::ProviderError(_) => {}
                 SessionEvent::Error(reason) if !interactive => {
                     if let Ok(status) = control.status().await
                         && status.state == SessionState::Paused {

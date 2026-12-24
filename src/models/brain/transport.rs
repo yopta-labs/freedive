@@ -61,9 +61,9 @@ where
     F: Future<Output = Result<(), ModelError>> + Send + 'static,
 {
     let (tx, rx) = mpsc::channel(8);
-    // Keep legacy unbound adapter streams compatible. Only Owner-bound
-    // exchanges need typed numeric rejection details for the terminal reply.
-    let bound = crate::models::exchange::ExchangeContext::current().is_some();
+    // Числовые коды нужны и для голосового ввода, открытого до первого запроса к модели.
+    let bound = crate::models::exchange::ExchangeContext::current().is_some()
+        || crate::models::SPEECH_STOP.try_with(|_| ()).is_ok();
     let work = run(Events(tx.clone()));
     let driver = async move {
         if let Err(error) = work.await {
@@ -410,39 +410,96 @@ fn error_label(value: &Value) -> Option<String> {
     Some(label.to_owned())
 }
 
+// Для событий потока разрешены только заранее известные категории ошибок.
 pub(in crate::models) fn provider_message(prefix: &str, error: &Value) -> String {
+    let label = [&error["code"], &error["type"]]
+        .into_iter()
+        .find_map(|value| match value.as_str() {
+            Some(
+                code @ ("invalid_request"
+                | "invalid_request_error"
+                | "unsupported_endpoint"
+                | "model_not_found"
+                | "server_error"
+                | "overloaded"
+                | "rate_limit_exceeded"
+                | "rate_limit_error"
+                | "rate_limit"
+                | "context_length_exceeded"
+                | "insufficient_quota"
+                | "service_unavailable"),
+            ) => Some(code.to_owned()),
+            _ => value
+                .as_u64()
+                .filter(|v| (100..=599).contains(v))
+                .map(|v| v.to_string()),
+        });
+    match label {
+        Some(label) => format!("{prefix} ({label})"),
+        None => prefix.to_owned(),
+    }
+}
+
+#[test]
+fn provider_stream_diagnostics_only_include_known_categories() {
+    let code = serde_json::json!({"code":"custom_id_123","type":"private_label"});
+    assert_eq!(provider_message("Rejected", &code), "Rejected");
+    let kind = serde_json::json!({"code":"custom_id_123","type":"overloaded"});
+    assert_eq!(provider_message("Rejected", &kind), "Rejected (overloaded)");
+    let unknown = serde_json::json!({"code":123456789});
+    assert_eq!(provider_message("Rejected", &unknown), "Rejected");
+}
+
+fn http_message(prefix: &str, error: &Value) -> String {
     match error_label(&error["code"]).or_else(|| error_label(&error["type"])) {
         Some(label) => format!("{prefix} ({label})"),
         None => prefix.to_owned(),
     }
 }
 
-fn check_error(value: &Value, prefix: &str) -> Result<(), ModelError> {
-    let error = if !value["error"].is_null() {
-        &value["error"]
-    } else if value["type"] == "error" {
-        value
+fn error_detail(value: &Value) -> Option<&Value> {
+    if value["error"].is_object() {
+        Some(&value["error"])
+    } else if value["type"] == "error" || !value["error"].is_null() {
+        Some(value)
     } else {
-        return Ok(());
-    };
-    let message = provider_message(prefix, error);
-    Err(
-        match error["code"].as_i64().and_then(|v| i32::try_from(v).ok()) {
-            Some(code) => ModelError::Rpc { code, message },
-            None => ModelError::Protocol(message),
-        },
-    )
+        None
+    }
 }
 
-async fn http_error(response: reqwest::Response) -> ModelError {
+// В потоке HTTP 200 шлюз может передать статус числом, строкой или именем ошибки.
+fn stream_error_code(error: &Value) -> Option<i32> {
+    ["code", "status_code", "status", "type"]
+        .into_iter()
+        .find_map(|field| match &error[field] {
+            Value::Number(n) => n.as_i64().and_then(|code| match code {
+                100..=599 | -32768..=-32000 => Some(code as i32),
+                _ => None,
+            }),
+            Value::String(s) => match s.as_str() {
+                "401" | "invalid_api_key" | "authentication_error" => Some(401),
+                "402" | "payment_required" | "insufficient_credits" => Some(402),
+                "403" | "permission_denied" | "permission_error" | "forbidden" => Some(403),
+                "404" | "model_not_found" => Some(404),
+                "429" | "rate_limit_exceeded" | "rate_limit_error" | "rate_limit" => Some(429),
+                _ => None,
+            },
+            _ => None,
+        })
+}
+
+async fn http_error(response: reqwest::Response) -> (ModelError, Value) {
     let code = response.status().as_u16();
     let status = format!("HTTP {code}");
     // The transcription streaming probe needs only the status to retry.
     if matches!(code, 400 | 422 | 501) && response.url().path().ends_with("/audio/transcriptions") {
-        return ModelError::Http {
-            status: code,
-            message: status,
-        };
+        return (
+            ModelError::Http {
+                status: code,
+                message: status,
+            },
+            Value::Null,
+        );
     }
     let mut body = Vec::new();
     let mut reader = response
@@ -455,15 +512,21 @@ async fn http_error(response: reqwest::Response) -> ModelError {
             serde_json::from_slice(&body)
         })
     {
-        return ModelError::Http {
+        return (
+            ModelError::Http {
+                status: code,
+                message: http_message(&status, &value["error"]),
+            },
+            value,
+        );
+    }
+    (
+        ModelError::Http {
             status: code,
-            message: provider_message(&status, &value["error"]),
-        };
-    }
-    ModelError::Http {
-        status: code,
-        message: status,
-    }
+            message: status,
+        },
+        Value::Null,
+    )
 }
 
 fn ws_error(_: WsError) -> ModelError {
@@ -484,8 +547,17 @@ pub async fn send(socket: &mut Socket, value: Value) -> Result<(), ModelError> {
         .map_err(ws_error)
 }
 
-// Realtime endpoints may echo a credential even in a string error code.
-// Only a numeric HTTP status is safe to retain from a rejected event.
+// Провайдер может вернуть секрет даже в поле code. Сохраняем только нормализованный статус.
+pub(in crate::models) fn live_error(event: &Value, message: &'static str) -> ModelError {
+    match stream_error_code(&event["error"]).or_else(|| stream_error_code(event)) {
+        Some(code @ 100..=599) => ModelError::Rpc {
+            code,
+            message: format!("{message} ({code})"),
+        },
+        _ => ModelError::Protocol(message.to_owned()),
+    }
+}
+
 pub(in crate::models) async fn receive_live(
     socket: &mut Socket,
 ) -> Result<Option<Value>, ModelError> {
@@ -493,25 +565,21 @@ pub(in crate::models) async fn receive_live(
     if let Some(event) = &value
         && (!event["error"].is_null() || event["type"] == "error")
     {
-        let code = event["error"]["code"]
-            .as_u64()
-            .or_else(|| event["code"].as_u64());
-        let message = match code {
-            Some(status @ 100..=599) => format!("Provider rejected the request ({status})"),
-            _ => "Provider rejected the request".to_owned(),
-        };
-        return Err(match code.and_then(|v| i32::try_from(v).ok()) {
-            Some(code) => ModelError::Rpc { code, message },
-            None => ModelError::Protocol(message),
-        });
+        return Err(live_error(event, "Provider rejected the request"));
     }
     Ok(value)
 }
 
 pub async fn receive(socket: &mut Socket) -> Result<Option<Value>, ModelError> {
     let value = receive_packet(socket).await?;
-    if let Some(event) = &value {
-        check_error(event, "Provider rejected the request")?;
+    if let Some(error) = value.as_ref().and_then(error_detail) {
+        let message = provider_message("Provider rejected the request", error);
+        return Err(
+            match error["code"].as_i64().and_then(|v| i32::try_from(v).ok()) {
+                Some(code) => ModelError::Rpc { code, message },
+                None => ModelError::Protocol(message),
+            },
+        );
     }
     Ok(value)
 }
@@ -570,13 +638,11 @@ impl AttemptError {
     }
 
     pub(in crate::models) fn provider(error: ModelError, value: &Value) -> Self {
-        let limited = [&value["code"], &value["type"]].iter().any(|v| {
-            v.as_u64() == Some(429)
-                || matches!(
-                    v.as_str(),
-                    Some("429" | "rate_limit_exceeded" | "rate_limit_error" | "rate_limit")
-                )
-        });
+        let error = match (error, stream_error_code(value)) {
+            (ModelError::Protocol(message), Some(code)) => ModelError::Rpc { code, message },
+            (error, _) => error,
+        };
+        let limited = error.http_status() == Some(429);
         Self { error, limited }
     }
 }
@@ -609,7 +675,10 @@ fn is_single_json_content_type(header: &HeaderValue) -> bool {
 }
 
 impl Records {
-    pub(in crate::models) async fn attempt(request: RequestBuilder) -> Result<Self, AttemptError> {
+    pub(in crate::models) async fn attempt(
+        request: RequestBuilder,
+        account_error: impl FnOnce(&Value) -> bool,
+    ) -> Result<Self, AttemptError> {
         let started = tokio::time::Instant::now();
         let response = request.send().await;
         tracing::debug!(
@@ -620,9 +689,11 @@ impl Records {
         trace::http_status(response.status().as_u16());
         if !response.status().is_success() {
             let limited = response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS;
+            let (error, body) = http_error(response).await;
+            let processed = account_error(&body);
             return Err(AttemptError {
-                error: http_error(response).await,
-                limited,
+                error,
+                limited: limited && !processed,
             });
         }
         let single = response
@@ -682,17 +753,21 @@ impl Records {
             serde_json::from_str(data)
         })
         .map_err(|_| invalid_response())?;
-        check_error(&value, "Provider reported an error").map_err(|e| {
-            AttemptError::provider(
-                e,
-                if value["error"].is_null() {
-                    &value
-                } else {
-                    &value["error"]
-                },
-            )
-        })?;
         Ok(Some(value))
+    }
+
+    pub(in crate::models) fn check_record(value: &Value) -> Result<(), AttemptError> {
+        let choice = &value["choices"][0];
+        if let Some(error) = error_detail(value)
+            .or_else(|| error_detail(choice))
+            .or_else(|| error_detail(&choice["delta"]))
+        {
+            return Err(AttemptError::provider(
+                ModelError::Protocol(provider_message("Provider reported an error", error)),
+                error,
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -745,6 +820,83 @@ mod test_support {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn realtime_errors_keep_only_recognized_status_codes() {
+        use serde_json::json;
+        const MESSAGE: &str = "Provider rejected the request";
+        for (error, expected) in [
+            (json!({"error":{"code":"invalid_api_key"}}), Some(401)),
+            (json!({"error":{"code":"402"}}), Some(402)),
+            (json!({"error":{"type":"permission_denied"}}), Some(403)),
+            (json!({"type":"error","code":"model_not_found"}), Some(404)),
+            (json!({"error":{"code":"rate_limit_exceeded"}}), Some(429)),
+            (json!({"error":{"code":429}}), Some(429)),
+            (json!({"error":{"code":"private"},"status":401}), Some(401)),
+            (json!({"error":{"code":"401 private"}}), None),
+            (json!({"error":{"code":123456789}}), None),
+            (json!({"error":{"type":"private"}}), None),
+        ] {
+            let mut event = error;
+            event["message"] = json!("private");
+            let err = live_error(&event, MESSAGE);
+            assert_eq!(err.http_status(), expected);
+            match (err, expected) {
+                (ModelError::Rpc { message, .. }, Some(code)) => {
+                    assert_eq!(message, format!("{MESSAGE} ({code})"));
+                }
+                (ModelError::Protocol(message), None) => assert_eq!(message, MESSAGE),
+                _ => panic!("unexpected realtime error"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn chat_stream_reports_only_recognized_codes_from_successful_http_bodies() {
+        use serde_json::json;
+        for (detail, expected) in [
+            (json!({"code":401}), Some(401)),
+            (json!({"code":"402"}), Some(402)),
+            (json!({"status_code":403}), Some(403)),
+            (json!({"code":"model_not_found"}), Some(404)),
+            (json!({"type":"rate_limit_exceeded"}), Some(429)),
+            (json!({"code":429}), Some(429)),
+            (json!({"code":"401 private"}), None),
+            (json!({"code":123456789}), None),
+            (json!({"code":"private"}), None),
+        ] {
+            let mut detail = detail;
+            detail["message"] = json!("private");
+            let mut top = detail.clone();
+            top["error"] = json!("private");
+            for record in [
+                json!({"error":detail}),
+                json!({"choices":[{"finish_reason":"error","error":detail}]}),
+                json!({"choices":[{"delta":{"error":detail}}]}),
+                top,
+            ] {
+                let bytes =
+                    format!(": processing\r\n\r\ndata: {record}\r\n\r\ndata: [DONE]\r\n\r\n");
+                let mut stream = Records {
+                    lines: futures::io::Cursor::new(bytes.into_bytes()).lines().boxed(),
+                    single: false,
+                    done: false,
+                };
+                let record = stream
+                    .next_attempt()
+                    .await
+                    .map_err(|e| e.error)
+                    .unwrap()
+                    .unwrap();
+                let error = Records::check_record(&record).unwrap_err();
+                assert_eq!(error.error.http_status(), expected);
+                assert_eq!(error.limited, expected == Some(429));
+                assert!(!matches!(error.error, ModelError::Http { .. }));
+                let message = format!("{:?}", error.error);
+                assert!(!message.contains("private") && !message.contains("123456789"));
+            }
+        }
+    }
 
     #[tokio::test(start_paused = true)]
     async fn happy_eyeballs_uses_one_deadline_and_no_delay_on_fast_failure() {
@@ -815,7 +967,7 @@ mod tests {
                 stream.write_all(response.as_bytes()).await.unwrap();
             });
             let client = reqwest::Client::builder().no_proxy().build().unwrap();
-            Records::attempt(client.get(format!("http://{addr}/")))
+            Records::attempt(client.get(format!("http://{addr}/")), |_| false)
                 .await
                 .map_err(|e| e.error)
                 .unwrap()

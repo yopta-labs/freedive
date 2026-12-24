@@ -16,6 +16,74 @@ pub(super) const INEFFECTIVE_REASON: &str =
     "Paused after three actions without screen or focus progress";
 
 #[derive(Default)]
+pub(super) struct ToolProgress {
+    refusals: u8,
+    screens: std::collections::VecDeque<u64>,
+    stalled: bool,
+}
+
+impl ToolProgress {
+    pub fn stalled(&self) -> bool {
+        self.stalled
+    }
+
+    pub fn record(
+        &mut self,
+        result: &Result<ResultMsg, ControlError>,
+        frame: Option<&Observation>,
+    ) -> bool {
+        if matches!(
+            result,
+            Err(_)
+                | Ok(ResultMsg::Nack { .. }
+                    | ResultMsg::Failed(_)
+                    | ResultMsg::Block(BlockOutcome::Aborted { .. }))
+        ) {
+            self.refusals = self.refusals.saturating_add(1);
+            self.stalled |= self.refusals >= 3;
+        } else {
+            self.refusals = 0;
+            if let Some(frame) = frame {
+                self.visit(xxhash_rust::xxh3::xxh3_64(frame.frame.as_raw()));
+            }
+        }
+        self.stalled
+    }
+
+    fn visit(&mut self, screen: u64) {
+        // Переключение между одними и теми же окнами меняет каждый кадр, но задача может стоять на месте.
+        const WINDOW: usize = 12;
+        if self.screens.len() == WINDOW {
+            self.screens.pop_front();
+        }
+        self.screens.push_back(screen);
+        if self.screens.len() == WINDOW {
+            let mut unique = self.screens.iter().copied().collect::<Vec<_>>();
+            unique.sort_unstable();
+            unique.dedup();
+            self.stalled |= unique.len() <= WINDOW / 2;
+        }
+    }
+}
+
+#[test]
+fn repeated_tools_may_return_to_a_list_but_must_make_progress() {
+    let mut list = ToolProgress::default();
+    for changed in 1..=16 {
+        list.visit(0);
+        list.visit(changed);
+    }
+    assert!(!list.stalled());
+    let mut cycle = ToolProgress::default();
+    for frame in [1, 2, 2, 4, 5, 6, 6, 8, 8, 6, 4] {
+        cycle.visit(frame);
+        assert!(!cycle.stalled());
+    }
+    cycle.visit(4);
+    assert!(cycle.stalled());
+}
+
+#[derive(Default)]
 pub(super) struct ProgressGuard {
     ineffective: u8,
     pending: Option<(bool, Observation)>,

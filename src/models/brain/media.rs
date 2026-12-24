@@ -1,7 +1,7 @@
-use std::sync::Arc;
+use std::{io::ErrorKind, sync::Arc};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use image::{RgbImage, RgbaImage, codecs::jpeg::JpegEncoder, imageops::FilterType};
+use image::{ImageError, RgbaImage, codecs::jpeg::JpegEncoder, imageops::FilterType};
 use serde_json::Value;
 
 use crate::{control::ResultMsg, models::ModelError};
@@ -53,64 +53,69 @@ impl Vision {
 
 /// Encode off the async executor, preserving aspect ratio without upscaling.
 pub async fn jpeg(frame: Arc<RgbaImage>, limit: u32) -> Result<String, ModelError> {
-    encode(frame, limit, usize::MAX).await
+    encode(frame, limit, None).await
 }
 
 pub(in crate::models) async fn realtime_jpeg(
     frame: Arc<RgbaImage>,
     limit: u32,
 ) -> Result<String, ModelError> {
-    encode(frame, limit, 256 * 1024).await
+    encode(frame, limit, Some(256 * 1024)).await
 }
 
-fn fit_dimensions(width: u32, height: u32, limit: u32) -> (u32, u32) {
-    let ratio = (f64::from(limit) / f64::from(width)).min(f64::from(limit) / f64::from(height));
-    let new_w = ((f64::from(width) * ratio).round() as u32).max(1);
-    let new_h = ((f64::from(height) * ratio).round() as u32).max(1);
-    (new_w, new_h)
-}
-
-fn rgba_to_rgb(frame: &RgbaImage) -> RgbImage {
-    let mut rgb = Vec::with_capacity(frame.width() as usize * frame.height() as usize * 3);
-    for px in frame.as_raw().as_chunks::<4>().0 {
-        rgb.extend_from_slice(&px[..3]);
-    }
-    RgbImage::from_raw(frame.width(), frame.height(), rgb)
-        .expect("rgb buffer length matches image dimensions")
-}
-
-async fn encode(frame: Arc<RgbaImage>, limit: u32, max_bytes: usize) -> Result<String, ModelError> {
+async fn encode(
+    frame: Arc<RgbaImage>,
+    limit: u32,
+    max_base64: Option<usize>,
+) -> Result<String, ModelError> {
     tokio::task::spawn_blocking(move || {
         let (width, height) = frame.dimensions();
         if width == 0 || height == 0 {
             return Err(ModelError::Protocol("Empty screen capture".into()));
         }
-        let mut rgb = if width.max(height) > limit {
-            let (new_w, new_h) = fit_dimensions(width, height, limit);
-            let resized = crate::resize::screen(frame.as_ref(), new_w, new_h);
-            rgba_to_rgb(&resized)
+        let resized = (width.max(height) > limit).then(|| crate::resize::fit(&frame, limit, limit));
+        let pixels = resized.as_ref().unwrap_or(&frame);
+        if let Some(max_bytes) = max_base64 {
+            bounded_jpeg(pixels, max_bytes)
         } else {
-            rgba_to_rgb(frame.as_ref())
-        };
-        let mut bytes = Vec::with_capacity(64 * 1024);
-        loop {
-            bytes.clear();
+            let mut bytes = Vec::with_capacity(64 * 1024);
             JpegEncoder::new_with_quality(&mut bytes, 85)
-                .encode_image(&rgb)
+                .encode_image(pixels)
                 .map_err(|_| ModelError::Protocol("Cannot encode screen capture".into()))?;
-            if bytes.len().div_ceil(3) * 4 <= max_bytes {
-                return Ok(STANDARD.encode(&bytes));
-            }
-            rgb = image::imageops::resize(
-                &rgb,
-                (rgb.width() * 3 / 4).max(1),
-                (rgb.height() * 3 / 4).max(1),
-                FilterType::Triangle,
-            );
+            Ok(STANDARD.encode(bytes))
         }
     })
     .await
     .map_err(|_| ModelError::Unavailable("Image encoder".into()))?
+}
+
+fn bounded_jpeg(frame: &RgbaImage, max_base64: usize) -> Result<String, ModelError> {
+    // Stop an oversized attempt as soon as the next JPEG byte would exceed the Base64 budget.
+    let capacity = max_base64 / 4 * 3;
+    let mut bytes = vec![0; capacity];
+    let mut pixels = frame;
+    let mut reduced;
+    loop {
+        let mut remaining = bytes.as_mut_slice();
+        match JpegEncoder::new_with_quality(&mut remaining, 85).encode_image(pixels) {
+            Ok(()) => {
+                let written = capacity - remaining.len();
+                return Ok(STANDARD.encode(&bytes[..written]));
+            }
+            Err(ImageError::IoError(err))
+                if err.kind() == ErrorKind::WriteZero
+                    && remaining.is_empty()
+                    && pixels.dimensions() != (1, 1) => {}
+            Err(_) => return Err(ModelError::Protocol("Cannot encode screen capture".into())),
+        }
+        reduced = image::imageops::resize(
+            pixels,
+            (pixels.width() * 3 / 4).max(1),
+            (pixels.height() * 3 / 4).max(1),
+            FilterType::Triangle,
+        );
+        pixels = &reduced;
+    }
 }
 
 pub fn tool_result(result: ResultMsg) -> Value {
@@ -137,6 +142,48 @@ mod tests {
     use image::DynamicImage;
 
     #[tokio::test]
+    async fn realtime_retries_match_full_rgb_encodes_at_the_same_resolution() {
+        let mut seed = 73u32;
+        let raw = RgbaImage::from_fn(527, 413, |_, _| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            image::Rgba(seed.to_be_bytes())
+        });
+        let mut rgb = DynamicImage::ImageRgba8(raw.clone()).into_rgb8();
+        let mut attempts = 0;
+        let expected = loop {
+            attempts += 1;
+            let mut full = Vec::new();
+            JpegEncoder::new_with_quality(&mut full, 85)
+                .encode_image(&rgb)
+                .unwrap();
+            if full.len().div_ceil(3) * 4 <= 256 * 1024 {
+                break STANDARD.encode(full);
+            }
+            rgb = image::imageops::resize(
+                &rgb,
+                rgb.width() * 3 / 4,
+                rgb.height() * 3 / 4,
+                FilterType::Triangle,
+            );
+        };
+        assert!(attempts > 1);
+        let actual = realtime_jpeg(Arc::new(raw), 1024).await.unwrap();
+        assert!(actual == expected, "retry changed the JPEG");
+    }
+
+    #[test]
+    fn bounded_jpeg_accepts_an_exact_fit_and_rejects_an_impossible_budget() {
+        let pixels = RgbaImage::from_pixel(1, 1, image::Rgba([7, 55, 133, 0]));
+        let mut full = Vec::new();
+        JpegEncoder::new_with_quality(&mut full, 85)
+            .encode_image(&pixels)
+            .unwrap();
+        let expected = STANDARD.encode(full);
+        assert_eq!(bounded_jpeg(&pixels, expected.len()).unwrap(), expected);
+        assert!(bounded_jpeg(&pixels, expected.len() - 1).is_err());
+    }
+
+    #[tokio::test]
     async fn jpeg_encoding_preserves_resized_shared_frames() {
         for ((w, h), limit) in [
             ((1920, 1080), 1024),
@@ -150,7 +197,7 @@ mod tests {
                     ((x.wrapping_mul(17) ^ y.wrapping_mul(31)) & 0xff) as u8,
                     ((x.wrapping_add(y).wrapping_mul(13)) & 0xff) as u8,
                     ((y.wrapping_mul(7)) & 0xff) as u8,
-                    255,
+                    x.wrapping_add(y) as u8,
                 ])
             });
             let shared = Arc::new(raw);

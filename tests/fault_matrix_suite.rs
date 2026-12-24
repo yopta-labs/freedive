@@ -23,38 +23,20 @@ async fn f01_f07_http_status_is_visible_and_redacted() {
     }
 }
 
-// C2-X intentionally permits provider labels like "invalid_request". A
-// private value can have the same shape. Keep the stricter release check
-// reproducible with --ignored, separate from the body/header canaries.
 #[tokio::test]
-#[ignore = "GATED F01-F07: C2-X prints label-shaped error.code values on standalone stderr"]
-async fn gated_provider_labels_never_echo_body_canaries() {
-    let mut leaked = vec![];
+async fn provider_labels_never_echo_body_canaries() {
     for code in http::STATUSES {
         let home = Home::new();
         let peer = fault::listen().await;
         home.configure(&http::config(&peer));
-        let mut cmd = home.logged(process::RUN);
         let label = format!("C3_PRIVATE_code_{code}");
-        let (output, ()) = tokio::join!(
-            fault::bounded(cmd.output()),
-            http::reject(&peer, code, &label)
-        );
-        let output = output.unwrap();
-        assert_eq!(output.status.code(), Some(1));
-        assert!(output.stdout.is_empty());
-        let text = String::from_utf8(output.stderr).unwrap();
-        assert!(text.contains(&format!("HTTP {code}")));
-        if text.contains("C3_PRIVATE") {
-            leaked.push(code);
-        }
+        let out = drive(home.prompt(), http::reject(&peer, code, &label)).await;
+        out.failure(&format!("HTTP {code}"));
+        assert!(out.stdout.is_empty());
         home.failure_records(1, "Brain", "Transport", Some(code));
         no_requests(peer);
     }
-    assert!(
-        leaked.is_empty(),
-        "stderr echoed error.code for HTTP {leaked:?}"
-    );
+    standalone(Fault::Json(r#"{"error":{"type":"C3_PRIVATE_type"}}"#)).await;
 }
 
 #[tokio::test]

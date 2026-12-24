@@ -200,7 +200,7 @@ fn attach_reference(p: &mut ProviderConfig) {
 }
 pub(super) fn source(store: &EnvFileStore, p: &ProviderConfig) -> K {
     match store.resolve(p) {
-        Ok((_, SecretSource::EnvVar)) => K::TuiConfiguredEnv,
+        Ok((_, SecretSource::EnvVar | SecretSource::Session)) => K::TuiConfiguredEnv,
         Ok((_, SecretSource::CredentialsFile)) => K::TuiConfiguredFile,
         Ok((_, SecretSource::Keyless)) => K::ModelsKeyless,
         Err(ModelError::MissingEnv { .. }) => K::TuiMissing,

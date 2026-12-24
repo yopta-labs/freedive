@@ -612,7 +612,57 @@ pub enum SessionState {
 pub enum SessionEvent {
     State(SessionState),
     Text(String),
+    Transcript(String),
+    Voice(VoiceProgress),
+    SpeechStopped(Option<u16>),
+    ProviderError(u16),
     Error(String),
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum VoiceProgress {
+    Level {
+        value: u8,
+    },
+    Hearing,
+    Recognizing,
+    SpeechTimeout,
+    SpeechEmpty,
+    InputFailed,
+    MonitorWaiting,
+    MonitorRestored,
+    MonitorFailed,
+    Action {
+        name: &'static str,
+    },
+    Outcome {
+        outcome: CommandOutcome,
+        acted: bool,
+        answered: bool,
+        failure: Option<FailureDetail>,
+    },
+}
+
+impl VoiceProgress {
+    fn action(update: &Update) -> Option<Self> {
+        let name = match update {
+            Update::Ready(Action::Click { .. }) => "click",
+            Update::Ready(Action::Text(_)) => "text",
+            Update::Ready(Action::Key { .. }) => "key",
+            Update::Ready(Action::Move { .. }) => "move",
+            Update::Ready(Action::Scroll { .. }) => "scroll",
+            Update::Ready(Action::Drag { .. }) => "drag",
+            Update::Ready(Action::Inspect { .. }) => "inspect",
+            Update::Ready(Action::Wait(_)) => "wait",
+            Update::Ready(Action::Stop) => return None,
+            Update::Ready(_) | Update::SceneDelta { .. } => "guide",
+            Update::SemanticAction { .. } => "native",
+            Update::Block(_) => "sequence",
+            _ => return None,
+        };
+        Some(Self::Action { name })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1012,6 +1062,8 @@ pub type ReviewOutcome = (u64, Result<ResultMsg, Arc<ControlError>>);
 /// Optional process-level adapters injected by the executable or daemon host.
 #[derive(Clone, Default)]
 pub struct ControlRuntime {
+    pub local_voice_events: bool,
+    pub tool_repaint_delay: Duration,
     pub voice_output: Option<Arc<dyn crate::models::VoiceOutput>>,
     pub pricing: Option<Arc<dyn Fn(crate::models::brain::Usage) -> Option<u64> + Send + Sync>>,
     pub session_meter: Option<crate::models::SessionMeter>,

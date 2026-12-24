@@ -11,7 +11,7 @@ use core_graphics::{
     event_source::{CGEventSource, CGEventSourceStateID as Source},
     sys::{CGEventRef, CGEventSourceRef},
 };
-use std::sync::{Mutex, OnceLock, RwLock};
+use std::sync::{Mutex, RwLock};
 
 pub(super) mod accessibility;
 mod filter;
@@ -166,12 +166,11 @@ impl Input {
 
 #[derive(Clone)]
 pub struct MacDesktop {
+    controller_pid: Option<u32>,
     core: Arc<DesktopCore>,
     screens: Arc<RwLock<Vec<Screen>>>,
     input: Arc<Mutex<Input>>,
-    // Driver::active_window has no policy parameter. The pre-capture probe
-    // binds the same immutable policy for metadata on every display.
-    exclusions: Arc<OnceLock<Vec<String>>>,
+    prepared_monitor: Arc<Mutex<Option<monitor::Events>>>,
     capabilities: Capabilities,
 }
 
@@ -195,16 +194,35 @@ impl MacDesktop {
 
     pub fn new() -> Result<Self, DesktopError> {
         Ok(Self {
+            controller_pid: None,
             capabilities: Self::initial_capabilities(),
             core: Arc::default(),
             screens: Arc::new(RwLock::new(screens()?)),
             input: Arc::default(),
-            exclusions: Arc::default(),
+            prepared_monitor: Arc::default(),
         })
     }
 
+    pub fn with_controller(mut self, pid: u32) -> Self {
+        self.controller_pid = Some(pid);
+        self
+    }
+
+    fn allows_foreground(controller: Option<u32>, foreground: Option<u32>) -> bool {
+        controller.is_none_or(|pid| foreground.is_some_and(|active| active > 0 && active != pid))
+    }
+
+    // Владелец сеанса получит тот же поток, для которого Quartz подтвердил установку.
+    pub fn prepare_input_monitor(&self) -> Result<(), DesktopError> {
+        let mut prepared = self.prepared_monitor.lock().unwrap();
+        if prepared.is_none() {
+            *prepared = Some(monitor::prepare(self.screens.clone())?);
+        }
+        Ok(())
+    }
+
     fn exclusions(&self) -> &[String] {
-        self.exclusions.get().map(Vec::as_slice).unwrap_or_default()
+        self.core.exclusions()
     }
 }
 
@@ -255,6 +273,7 @@ unsafe extern "C" {
     fn CFDictionaryGetValue(dict: CFRef, key: CFRef) -> objc::Id;
     fn CFGetTypeID(value: CFRef) -> usize;
     fn CFStringGetTypeID() -> usize;
+    fn CFStringGetLength(value: CFRef) -> isize;
     fn CFStringCreateWithCString(allocator: CFRef, bytes: *const c_char, encoding: u32) -> CFRef;
     fn CFStringGetCString(value: CFRef, buffer: *mut c_char, size: isize, encoding: u32) -> u8;
 }
@@ -323,20 +342,25 @@ impl OwnedCF {
     }
 
     fn string(&self, name: &CStr) -> Result<Option<String>, ProtectedEntryReason> {
-        let Some(value) = self.attribute(name)? else {
-            return Ok(None);
-        };
+        self.attribute(name)?.map(Self::decode_string).transpose()
+    }
+
+    fn decode_string(self) -> Result<String, ProtectedEntryReason> {
         let mut buf = [0; 256];
         unsafe {
-            if CFGetTypeID(value.0) != CFStringGetTypeID()
-                || CFStringGetCString(value.0, buf.as_mut_ptr(), buf.len() as isize, UTF8) == 0
+            if CFGetTypeID(self.0) != CFStringGetTypeID()
+                || CFStringGetCString(self.0, buf.as_mut_ptr(), buf.len() as isize, UTF8) == 0
             {
                 return Err(QueryFailed);
             }
             let text = CStr::from_ptr(buf.as_ptr())
                 .to_str()
                 .map_err(|_| QueryFailed)?;
-            Ok(Some(text.to_owned()))
+            // Встроенный NUL не должен превращать длинную метку в точное совпадение префикса.
+            if text.encode_utf16().count() as isize != CFStringGetLength(self.0) {
+                return Err(QueryFailed);
+            }
+            Ok(text.to_owned())
         }
     }
 
@@ -593,6 +617,29 @@ impl MacDesktop {
             .ok_or_else(|| DesktopError::InvalidInput(format!("display gap ({x}, {y})")))
     }
 
+    fn post_wheel(&self, delta: i32, p: CGPoint) -> Result<(), DesktopError> {
+        check_access()?;
+        // The create-rule event is released after posting, just as CGEvent::drop does.
+        unsafe {
+            let wheel = CGEventCreateScrollWheelEvent2(
+                std::ptr::null_mut(),
+                ScrollEventUnit::LINE,
+                1,
+                delta,
+                0,
+                0,
+            );
+            if wheel.is_null() {
+                return Err(event_error(()));
+            }
+            CGEventSetLocation(wheel, p);
+            CGEventSetIntegerValueField(wheel, Field::EVENT_SOURCE_USER_DATA, marker());
+            CGEventPost(Tap::HID, wheel);
+            CFRelease(wheel.cast());
+        }
+        Ok(())
+    }
+
     fn post_button(
         &self,
         button: MouseButton,
@@ -643,7 +690,7 @@ impl Driver for MacDesktop {
         if apps.is_empty() {
             return AppCoverage::Covered;
         }
-        if self.exclusions.get_or_init(|| apps.to_vec()) != apps {
+        if self.configure_exclusions(apps).is_err() {
             return AppCoverage::Uncertain;
         }
         screen::app_coverage(source, apps)
@@ -654,7 +701,16 @@ impl Driver for MacDesktop {
         apps: &[String],
     ) -> Result<Option<(WindowInfo, WindowIdentity)>, DesktopError> {
         let current = self.screens.read().unwrap().clone();
-        Ok(screen::active_window(&current, apps))
+        let window = screen::active_window(&current, apps);
+        if !Self::allows_foreground(
+            self.controller_pid,
+            window.as_ref().and_then(|(_, id)| id.process_id),
+        ) {
+            return Err(DesktopError::Unavailable(
+                "Voice control window has focus or foreground is unknown".into(),
+            ));
+        }
+        Ok(window)
     }
 
     fn hit_test(&self, (x, y): (i32, i32), _: &WindowIdentity) -> Option<WindowIdentity> {
@@ -731,33 +787,16 @@ impl Driver for MacDesktop {
         pressed: bool,
         (x, y): (i32, i32),
     ) -> Result<(), DesktopError> {
-        // Quartz can report the previous cursor position while a posted move
-        // is still in flight. Drag edges already have resolved locations.
+        // Quartz может ещё возвращать старую позицию после перемещения.
         self.post_button(button, pressed, self.pointer_location(x, y)?)
     }
 
     fn wheel(&self, delta: i32) -> Result<(), DesktopError> {
-        let p = cursor()?;
-        check_access()?;
-        // The create-rule event is released after posting, just as CGEvent::drop does.
-        unsafe {
-            let wheel = CGEventCreateScrollWheelEvent2(
-                std::ptr::null_mut(),
-                ScrollEventUnit::LINE,
-                1,
-                delta,
-                0,
-                0,
-            );
-            if wheel.is_null() {
-                return Err(event_error(()));
-            }
-            CGEventSetLocation(wheel, p);
-            CGEventSetIntegerValueField(wheel, Field::EVENT_SOURCE_USER_DATA, marker());
-            CGEventPost(Tap::HID, wheel);
-            CFRelease(wheel.cast());
-        }
-        Ok(())
+        self.post_wheel(delta, cursor()?)
+    }
+
+    fn wheel_at(&self, delta: i32, (x, y): (i32, i32)) -> Result<(), DesktopError> {
+        self.post_wheel(delta, self.pointer_location(x, y)?)
     }
 
     fn paste_chord(&self) -> Vec<String> {
@@ -765,7 +804,15 @@ impl Driver for MacDesktop {
     }
 
     async fn text_entry_evidence(&self) -> Result<TextEntryEvidence, DesktopError> {
-        Ok(semantic::ax::text_entry(self.exclusions()).await)
+        semantic::ax::text_entry(self.exclusions(), None).await
+    }
+
+    async fn button_point(
+        &self,
+        observed: &Observation,
+        label: &str,
+    ) -> Result<Option<NormPoint>, DesktopError> {
+        accessibility::button::find(self, observed, label).await
     }
 
     async fn before_key_down(
@@ -808,10 +855,17 @@ impl Driver for MacDesktop {
         self.input.lock().unwrap().keys.held(key)
     }
 
-    async fn type_text(&self, text: &str) -> Result<(), DesktopError> {
+    async fn type_text(&self, observation_id: u64, text: &str) -> Result<(), DesktopError> {
+        let window = self
+            .core
+            .window_identity(observation_id)
+            .ok_or(DesktopError::StaleObservation(observation_id))?;
+        if !Self::allows_foreground(self.controller_pid, window.process_id) {
+            return Err(DesktopError::StaleObservation(observation_id));
+        }
         protected::type_text(
             text,
-            || Driver::text_entry_evidence(self),
+            || semantic::ax::text_entry(self.exclusions(), Some(&window)),
             |ch| {
                 // Only the probe may outlive cancellation. Post both edges together
                 // on the applying task after it regains control.
@@ -825,6 +879,7 @@ impl Driver for MacDesktop {
                     event.set_string_from_utf16_unchecked(text);
                     post(&event);
                 }
+                self.core.dispatched();
                 Ok(())
             },
         )
@@ -832,6 +887,9 @@ impl Driver for MacDesktop {
     }
 
     fn input_events(&self) -> BoxStream<'static, Result<InputEvent, DesktopError>> {
+        if let Some(events) = self.prepared_monitor.lock().unwrap().take() {
+            return events;
+        }
         monitor::events(self.screens.clone())
     }
 
@@ -843,6 +901,15 @@ impl Driver for MacDesktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn studio_never_targets_its_own_panel_or_an_unidentified_foreground() {
+        for foreground in [None, Some(0), Some(123)] {
+            assert!(!MacDesktop::allows_foreground(Some(123), foreground));
+        }
+        assert!(MacDesktop::allows_foreground(Some(123), Some(345)));
+        assert!(MacDesktop::allows_foreground(None, None));
+    }
 
     #[test]
     fn release_uses_the_down_code_and_retries_only_failed_edges() {

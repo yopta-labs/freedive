@@ -302,7 +302,7 @@ impl Driver for FakeDesktop {
         Ok(())
     }
 
-    async fn type_text(&self, text: &str) -> Result<(), DesktopError> {
+    async fn type_text(&self, _: u64, text: &str) -> Result<(), DesktopError> {
         driver::type_chars(text, |ch| {
             let key = ch.to_string();
             self.key(&key, true)?;

@@ -23,6 +23,10 @@ use crate::recording::audio::timestamp_ns;
 #[path = "wasapi.rs"]
 mod wasapi;
 
+#[cfg(target_os = "macos")]
+#[path = "coreaudio.rs"]
+mod coreaudio;
+
 #[derive(Default)]
 pub(super) struct CpalAudio {
     output: Mutex<Output>,
@@ -99,23 +103,18 @@ macro_rules! build_stream {
 
 impl AudioBackend for CpalAudio {
     fn capture_16k(&self) -> BoxStream<'static, Result<Pcm, AudioError>> {
-        let (tx, rx) = mpsc::channel(QUEUE_DEPTH);
-        let tap = self.tap.clone();
         #[cfg(target_os = "windows")]
-        tokio::spawn(wasapi::capture(tx, tap, self.voice_state.clone()));
+        {
+            let (tx, rx) = mpsc::channel(QUEUE_DEPTH);
+            tokio::spawn(wasapi::capture(
+                tx,
+                self.tap.clone(),
+                self.voice_state.clone(),
+            ));
+            capture_stream(rx)
+        }
         #[cfg(target_os = "macos")]
-        tokio::spawn(async move {
-            let (events, mut errors) = mpsc::channel(1);
-            let error = match microphone(tx.clone(), events, tap) {
-                Err(error) => unavailable(error),
-                Ok(_stream) => tokio::select! {
-                    _ = tx.closed() => return,
-                    Some(Err(error)) = errors.recv() => AudioError::Capture(error.to_string()),
-                },
-            };
-            let _ = tx.send(Err(error)).await;
-        });
-        capture_stream(rx)
+        coreaudio::capture(self.tap.clone(), self.voice_state.clone())
     }
 
     fn play_24k(&self, pcm: Pcm) -> BoxFuture<'_, Result<(), AudioError>> {
@@ -281,10 +280,9 @@ fn input<T: SizedSample>(
 where
     f32: FromSample<T>,
 {
-    let ready = cfg!(target_os = "windows").then(|| events.clone());
     device.build_input_stream(
         config,
-        capture_callback::<T>(config, tx, ready, tap),
+        capture_callback::<T>(config, tx, events.clone(), tap),
         move |error| report_capture_error(error, &events),
         None,
     )
@@ -293,7 +291,7 @@ where
 fn capture_callback<T: SizedSample>(
     config: StreamConfig,
     tx: mpsc::Sender<Result<Pcm, AudioError>>,
-    mut ready: Option<mpsc::Sender<CaptureEvent>>,
+    events: mpsc::Sender<CaptureEvent>,
     tap: Option<Arc<AudioTap>>,
 ) -> impl FnMut(&[T], &cpal::InputCallbackInfo) + Send + 'static
 where
@@ -302,7 +300,12 @@ where
     let mut resample = Converter::new(config.sample_rate, TAP_MIC_RATE_HZ);
     let mut packet = Vec::with_capacity(CAPTURE_SAMPLES);
     let channels = usize::from(config.channels);
+    let mut started = false;
+    let mut failed = false;
     move |data: &[T], info| {
+        if failed || tx.is_closed() {
+            return;
+        }
         let observer = tap.as_ref().filter(|tap| tap.is_active());
         let mut start_ns = observer.map_or(0, |_| {
             let time = info.timestamp();
@@ -321,12 +324,19 @@ where
                         tap.try_push_mic(start_ns, &complete);
                         start_ns += 20_000_000;
                     }
-                    let _ = tx.try_send(Ok(complete));
-                    if let Some(ready) = ready.take() {
-                        let _ = ready.try_send(Ok(()));
+                    if tx.try_send(Ok(complete)).is_err() && cfg!(target_os = "macos") {
+                        // Разрыв нельзя склеивать с продолжением голосовой команды.
+                        failed = true;
+                        let _ = events.try_send(Err(cpal::ErrorKind::Xrun.into()));
+                    } else if !started {
+                        started = true;
+                        let _ = events.try_send(Ok(()));
                     }
                 }
             });
+            if failed {
+                return;
+            }
         }
     }
 }
@@ -481,7 +491,7 @@ mod tests {
             capture: cpal::StreamInstant::ZERO,
             callback: cpal::StreamInstant::ZERO,
         });
-        let mut input = capture_callback(config, tx, Some(notify), Some(tap));
+        let mut input = capture_callback(config, tx, notify, Some(tap));
         let samples = [1_000i16, 2_000, 3_000, 4_000].repeat(960);
         let (first, last) = samples.split_at(191 * usize::from(config.channels));
         input(first, &info);

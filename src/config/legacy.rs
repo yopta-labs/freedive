@@ -25,6 +25,7 @@ pub fn normalize_v03(config: &RoutingConfig) -> Result<AppConfig, ModelError> {
                         strict_confirmed_playback: p.strict_confirmed_playback,
                         lifecycle: p.lifecycle,
                         reasoning_effort: p.reasoning_effort.clone(),
+                        service_tier: p.service_tier,
                         timeout_secs: p.timeout_secs,
                         vision_max_edge: p.vision_max_edge,
                         ..Default::default()

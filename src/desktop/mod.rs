@@ -247,6 +247,15 @@ pub trait DesktopBackend: Send + Sync {
         frame.active_window.as_ref().map(WindowIdentity::from)
     }
 
+    /// Только координата. При неоднозначной или устаревшей цели возвращается ошибка.
+    fn named_button<'a>(
+        &'a self,
+        _observed: &'a Observation,
+        _label: &'a str,
+    ) -> BoxFuture<'a, Result<Option<NormPoint>, DesktopError>> {
+        Box::pin(async { Ok(None) })
+    }
+
     fn hit_window(
         &self,
         _anchor: (i32, i32),

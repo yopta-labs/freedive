@@ -75,15 +75,37 @@ fn read_config(host: HostKind, path: &Path) -> io::Result<Option<String>> {
 
 fn update(host: HostKind, binary: Option<&str>, path: Option<&Path>) -> io::Result<ConnectOutcome> {
     let path = host.config_path(path)?;
-    let original = read_config(host, &path)?;
-    let next = descriptor::edit(host, original.as_deref(), binary)?;
-    let Some(next) = next else {
+    for _ in 0..3 {
+        let original = read_config(host, &path)?;
+        let Some(next) = descriptor::edit(host, original.as_deref(), binary)? else {
+            return Ok(if binary.is_some() {
+                ConnectOutcome::AlreadyConnected
+            } else {
+                ConnectOutcome::AlreadyDisconnected
+            });
+        };
+        if !save_config(host, &path, original.as_deref(), &next)? {
+            continue;
+        }
         return Ok(if binary.is_some() {
-            ConnectOutcome::AlreadyConnected
+            ConnectOutcome::Added
         } else {
-            ConnectOutcome::AlreadyDisconnected
+            ConnectOutcome::Removed
         });
-    };
+    }
+    Err(io::Error::new(
+        io::ErrorKind::WouldBlock,
+        "Freehand settings are busy or changed concurrently. Retry the command.",
+    ))
+}
+
+// Если Freehand успел изменить настройки, повторяем правку на свежей копии.
+fn save_config(
+    host: HostKind,
+    path: &Path,
+    original: Option<&str>,
+    next: &str,
+) -> io::Result<bool> {
     if let Some(parent) = path.parent() {
         let mut dirs = fs::DirBuilder::new();
         #[cfg(unix)]
@@ -101,24 +123,43 @@ fn update(host: HostKind, binary: Option<&str>, path: Option<&Path>) -> io::Resu
         opts.mode(0o600);
     }
     let mut f = opts.write(true).create_new(true).open(&tmp)?;
+    let create_only = host == HostKind::Freehand && original.is_none();
     let result = (|| {
         if original.is_some() {
-            f.set_permissions(fs::metadata(&path)?.permissions())?;
+            f.set_permissions(fs::metadata(path)?.permissions())?;
         }
         f.write_all(next.as_bytes())?;
         f.sync_all()?;
         drop(f);
-        fs::rename(&tmp, &path)
+        if create_only {
+            return match fs::hard_link(&tmp, path) {
+                Ok(()) => Ok(true),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+                Err(e) => Err(e),
+            };
+        }
+        #[cfg(unix)]
+        let _guard = if host == HostKind::Freehand {
+            let file = fs::File::open(path)?;
+            match file.try_lock() {
+                Ok(()) => {}
+                Err(fs::TryLockError::WouldBlock) => return Ok(false),
+                Err(fs::TryLockError::Error(e)) => return Err(e),
+            }
+            Some(file)
+        } else {
+            None
+        };
+        if host == HostKind::Freehand && read_config(host, path)?.as_deref() != original {
+            return Ok(false);
+        }
+        fs::rename(&tmp, path)?;
+        Ok(true)
     })();
-    if result.is_err() {
+    if create_only || !matches!(result, Ok(true)) {
         let _ = fs::remove_file(tmp);
     }
-    result?;
-    Ok(if binary.is_some() {
-        ConnectOutcome::Added
-    } else {
-        ConnectOutcome::Removed
-    })
+    result
 }
 fn our_executable(command: &str) -> bool {
     // Only the absolute command emitted by this installation is ours. A
@@ -241,10 +282,10 @@ fn freehand_entry(command: &str) -> Value {
 }
 
 fn managed_freehand(entry: &Value) -> bool {
-    entry
-        .get("command")
-        .and_then(Value::as_str)
-        .is_some_and(|path| our_executable(path) && *entry == freehand_entry(path))
+    std::env::current_exe().is_ok_and(|exe| {
+        exe.to_str()
+            .is_some_and(|path| *entry == freehand_entry(path))
+    })
 }
 
 fn edit_freehand_json(map: &mut Map<String, Value>, binary: Option<&str>) -> io::Result<bool> {

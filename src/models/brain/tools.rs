@@ -37,7 +37,7 @@ pub(in crate::models) fn declarations(motor: super::MotorMode) -> Vec<Value> {
     let point = json!({
         "type":"object",
         "description":"Fraction of the screen from top left (0,0) to bottom right (1,1). Use [0,1] on each axis, never pixels or [0,1000].",
-        "properties":{"x":coordinate,"y":coordinate},"required":["x","y"]
+        "properties":{"x":coordinate,"y":coordinate},"required":["x","y"],"additionalProperties":false
     });
     let string = json!({"type":"string"});
     let guidance = match motor {
@@ -56,7 +56,7 @@ pub(in crate::models) fn declarations(motor: super::MotorMode) -> Vec<Value> {
             "type":"object",
             "description":format!("{guidance} If the requested control is absent, obscured or ambiguous, explain that without acting. Never guess its position."),
             "properties":{"point":point},
-            "required":["point"]
+            "required":["point"],"additionalProperties":false
         })
     } else if motor == super::MotorMode::Grounded {
         json!({
@@ -87,7 +87,7 @@ pub(in crate::models) fn declarations(motor: super::MotorMode) -> Vec<Value> {
     };
     let drawing = |description: &str| {
         format!(
-            "{description} Use at most one drawing tool call per turn. Use annotate for up to 16 shapes in one update."
+            "{description} Temporary overlay only. Does not edit the document. Use at most one drawing tool call per turn. Use annotate for up to 16 shapes in one update."
         )
     };
     vec![
@@ -120,7 +120,11 @@ pub(in crate::models) fn declarations(motor: super::MotorMode) -> Vec<Value> {
         ),
         function(
             "key",
-            r#"Press a key chord. Supply separate key names, e.g. ["Ctrl","L"]."#,
+            if cfg!(target_os = "macos") {
+                r#"Press a macOS chord with separate key names. Example ["Meta","l"] for Command+L. Use text for literal input."#
+            } else {
+                r#"Press a key chord. Supply separate key names, e.g. ["Ctrl","L"]."#
+            },
             json!({"chord":{"type":"array","items":string}}),
             &["chord"],
         ),
@@ -169,7 +173,7 @@ pub(in crate::models) fn declarations(motor: super::MotorMode) -> Vec<Value> {
         ),
         function(
             "annotate",
-            "Draw up to 16 shapes in one update. Use at most one drawing tool call per turn. Points use [0,1], boxes use desktop pixels, and radius_px > 0.",
+            "Draw up to 16 temporary overlay shapes in one update. Does not edit the document. Use at most one drawing tool call per turn. Points use [0,1], boxes use desktop pixels, and radius_px > 0.",
             json!({"shapes":{
                 "type":"array",
                 "description":"1 to 16 overlay shapes; each item supplies one of circle, box, arrow, or label.",
@@ -223,7 +227,7 @@ pub(in crate::models) fn allow_finish_on_success(tools: &mut [Value]) {
         {
             tool["parameters"]["properties"]["finish_on_success"] = json!({
                 "type":"boolean",
-                "description":"Set true when this single action completes the user's request and no further step or written answer is needed."
+                "description":"Top level only, never inside target or point. Set true when this single action completes the user's request and no further step or written answer is needed."
             });
         }
     }
@@ -573,6 +577,14 @@ fn integer<T: TryFrom<i128>>(value: &Value, expected: &str) -> Result<T, ModelEr
 }
 
 fn point(value: &Value, field: &str) -> Result<NormPoint, ModelError> {
+    if value
+        .as_object()
+        .is_some_and(|p| p.keys().any(|k| k != "x" && k != "y"))
+    {
+        return Err(invalid(format!(
+            "{field} accepts x and y only. Keep other arguments at the top level."
+        )));
+    }
     let axis = |key: &str| {
         value[key]
             .as_f64()
@@ -660,6 +672,11 @@ fn is_flat_point(value: &Value) -> bool {
 }
 
 fn target(value: &Value, field: &str) -> Result<Target, ModelError> {
+    if value.get("finish_on_success").is_some() {
+        return Err(invalid(format!(
+            "Move finish_on_success out of {field} to the top level of the tool arguments."
+        )));
+    }
     if let Some(query) = value.as_str() {
         let trimmed = query.trim();
         let stripped = trimmed
@@ -883,6 +900,38 @@ impl Scene {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn direct_click_requires_completion_flag_at_top_level() {
+        use super::super::MotorMode::Direct;
+        let mut tools = declarations(Direct);
+        allow_finish_on_success(&mut tools);
+        let click = tools.iter().find(|t| t["name"] == "click").unwrap();
+        let fields = &click["parameters"]["properties"];
+        assert_eq!(fields["finish_on_success"]["type"], "boolean");
+        assert_eq!(fields["target"]["additionalProperties"], false);
+        assert_eq!(
+            fields["target"]["properties"]["point"]["additionalProperties"],
+            false
+        );
+        let p = json!({"x":0.713,"y":0.732});
+        for target in [
+            json!({"point":p,"finish_on_success":true}),
+            json!({"point":{"x":0.713,"y":0.732,"finish_on_success":true}}),
+        ] {
+            let err = checked(Direct, "click", json!({"target":target}), true).unwrap_err();
+            assert!(err.error.to_string().contains("top level"));
+        }
+        assert!(
+            checked(
+                Direct,
+                "click",
+                json!({"target":{"point":p},"finish_on_success":true}),
+                true
+            )
+            .is_ok()
+        );
+    }
 
     #[test]
     fn gateway_flat_targets_follow_the_motor_mode() {

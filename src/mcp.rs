@@ -550,7 +550,7 @@ fn tools() -> Value {
                 "envelope":envelope,"action":action,"update":update,"coordinates":coordinates,
                 "request_id":{"type":"string","pattern":"^[0-9]+$","description":"Increasing ID for correlated actions, required for turn and hold controls."},
                 "post_action":{"type":"string","enum":["automatic","client_managed"],"default":"automatic","description":"For point moves, clicks and scrolls, client_managed skips optional verification. Local review and progress checks still apply."},
-                "return_observation":{"type":"boolean","default":false,"description":"Return a fresh JPEG after applying a point move, click or scroll. A missing image does not undo the action."}
+                "return_observation":{"type":"boolean","default":false,"description":"Return a fresh JPEG after a point move, click or scroll. Pass observation.envelope to the next desktop_act. If missing, observe again. Never repeat an applied action just because feedback is missing."}
             },"additionalProperties":false}},
         {"name":"overlay_annotate","description":"Append shapes on the captured desktop, including in Guide. An empty list clears the canvas. Unavailable during review.","inputSchema":{
             "type":"object","properties":{"envelope":envelope,"base_revision":number,"request_id":id,"shapes":{"type":"array","items":shape}},"required":["shapes"],"additionalProperties":false}},
@@ -1170,10 +1170,20 @@ impl Dispatcher<'_> {
         let header = act.envelope.unwrap_or_else(|| session.implicit(&status));
         let reply = self
             .host
-            .submit_with_options(Some(GrantOwner::Mcp), header, update, options)
+            .submit_with_options(Some(GrantOwner::Mcp), header.clone(), update, options)
             .await
             .map_err(host_error)?;
-        submission_result(reply, options.return_observation, &session.views).await
+        let next = if options.return_observation
+            && let Some(frame) = reply.observation.as_ref()
+            && matches!(reply.outcome, SubmissionOutcome::Applied { .. })
+            && let Ok(Ok(current)) =
+                tokio::time::timeout(std::time::Duration::from_millis(50), self.host.status()).await
+        {
+            continuation(&header, frame.observation_id, &current)
+        } else {
+            None
+        };
+        submission_result(reply, options.return_observation, &session.views, next).await
     }
 
     async fn annotate(&self, annotation: Annotate) -> Result<Value, Value> {
@@ -1255,6 +1265,7 @@ impl Dispatcher<'_> {
             },
             false,
             &session.views,
+            None,
         )
         .await
     }
@@ -1271,7 +1282,9 @@ impl ClientSession<'_> {
             return Err(error(-32000, "Expected a request result"));
         };
         match state {
-            RequestState::Submitted(reply) => submission_result(*reply, inline, &self.views).await,
+            RequestState::Submitted(reply) => {
+                submission_result(*reply, inline, &self.views, None).await
+            }
             RequestState::Refused(code @ control::RefusalCode::ConfirmationUnavailable) => {
                 let mut data = control::ResultMsg::Failed(code.label().into()).wire_payload();
                 data["request_id"] = json!(request_id);
@@ -1286,10 +1299,23 @@ impl ClientSession<'_> {
     }
 }
 
+// A second Freehand process may continue only from the same uninterrupted action and its exact frame.
+fn continuation(prior: &Envelope, frame: u64, current: &ControlStatus) -> Option<Envelope> {
+    (current.session_id == prior.session_id
+        && current.generation_id == prior.generation_id
+        && current.scene_revision == prior.scene_revision
+        && Some(current.next_seq) == prior.seq.checked_add(1)
+        && current.observation_id == Some(frame)
+        && prior.observation_id != Some(frame)
+        && !control::blocked(current.state))
+    .then(|| envelope(current))
+}
+
 async fn submission_result(
     reply: SubmitReply,
     return_observation: bool,
     views: &Mutex<ClientViews>,
+    next: Option<Envelope>,
 ) -> Result<Value, Value> {
     let data = match reply.outcome {
         SubmissionOutcome::Applied {
@@ -1315,7 +1341,10 @@ async fn submission_result(
                 if let Some(observation) = reply.observation {
                     let id = observation.observation_id;
                     let bounds = observation.bounds;
-                    if let Ok((meta, image)) = encode_observation(observation).await {
+                    if let Ok((mut meta, image)) = encode_observation(observation).await {
+                        if let Some(header) = next {
+                            meta["envelope"] = json!(header);
+                        }
                         let mut views = views.lock().unwrap();
                         let source =
                             views
@@ -1430,13 +1459,15 @@ async fn encode_observation(observation: HostObservation) -> Result<(Value, Stri
 
 fn image_result(meta: Value, data: String) -> Value {
     // Clients such as Codex CLI drop the sibling image if structuredContent is present.
-    json!({
+    let mut result = json!({
         "content": [
             {"type": "text", "text": meta.to_string()},
-            {"type": "image", "mimeType": "image/jpeg", "data": data},
+            {"type": "image", "mimeType": "image/jpeg", "data": null},
         ],
         "isError": false,
-    })
+    });
+    result["content"][1]["data"] = Value::String(data);
+    result
 }
 
 #[cfg(test)]
@@ -1446,6 +1477,68 @@ mod tests {
 
     fn tool(id: u64, name: &str, args: Value) -> Value {
         json!({"jsonrpc":"2.0", "id":id, "method":"tools/call", "params":{"name":name, "arguments":args}})
+    }
+
+    #[test]
+    fn continuation_requires_the_exact_next_frame_in_the_same_session() {
+        let current: ControlStatus = serde_json::from_value(json!({
+            "state":"ready","session_id":"test","generation_id":1,
+            "scene_revision":2,"next_seq":8,"observation_id":7
+        }))
+        .unwrap();
+        let prior = Envelope {
+            seq: 7,
+            observation_id: Some(6),
+            ..envelope(&current)
+        };
+        assert_eq!(continuation(&prior, 7, &current), Some(envelope(&current)));
+        assert_eq!(continuation(&prior, 6, &current), None);
+        for stale in [
+            Envelope {
+                session_id: "different".into(),
+                ..prior.clone()
+            },
+            Envelope {
+                generation_id: 0,
+                ..prior.clone()
+            },
+            Envelope {
+                scene_revision: 1,
+                ..prior.clone()
+            },
+            Envelope {
+                seq: 6,
+                ..prior.clone()
+            },
+            Envelope {
+                seq: u64::MAX,
+                ..prior.clone()
+            },
+            Envelope {
+                observation_id: Some(7),
+                ..prior.clone()
+            },
+        ] {
+            assert_eq!(continuation(&stale, 7, &current), None);
+        }
+        for state in [
+            SessionState::Paused,
+            SessionState::Reviewing,
+            SessionState::Terminated,
+            SessionState::Editing,
+        ] {
+            assert_eq!(
+                continuation(
+                    &prior,
+                    7,
+                    &ControlStatus {
+                        state,
+                        ..current.clone()
+                    }
+                ),
+                None
+            );
+        }
     }
 
     #[tokio::test]

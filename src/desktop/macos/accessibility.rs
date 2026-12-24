@@ -3,6 +3,8 @@ use super::*;
 use crate::desktop::semantic::ax::Element;
 use core_graphics::display::{CFArrayGetCount, CFArrayGetValueAtIndex};
 
+pub(super) mod button;
+
 unsafe extern "C" {
     fn AXUIElementCopyAttributeValues(
         element: CFRef,
@@ -40,18 +42,27 @@ fn identity(
     })
 }
 
+fn allowed(window: &WindowIdentity, apps: &[String]) -> Result<(), ProtectedEntryReason> {
+    if semantic::app_excluded(apps, || window.app.as_deref()) {
+        return Err(QueryFailed);
+    }
+    Ok(())
+}
+
 pub(in crate::desktop) fn entry(
-    bundle: bool,
+    apps: &[String],
 ) -> Result<(TextEntryEvidence, WindowIdentity), ProtectedEntryReason> {
     check_trust()?;
     let _pool = objc::Pool::new();
     let system = OwnedCF::system()?;
     let (app, before) = system.foreground()?;
+    let window = identity(&before, !apps.is_empty())?;
+    // Проверяем приложение до чтения атрибутов поля, в том числе при посимвольном вводе.
+    allowed(&window, apps)?;
     let system_focus = system.focused_control(&before);
     let app_focus = app.focused_control(&before);
     let (_, after) = system.foreground()?;
     check_trust()?;
-    let window = identity(&before, bundle)?;
     let mut evidence = protected::merge_focus(before, system_focus, app_focus, after);
     if let TextEntryEvidence::UnknownFocus { application, .. } = &mut evidence {
         application.clone_from(window.app.as_ref().ok_or(QueryFailed)?);
@@ -139,5 +150,31 @@ impl Element for Node<'_> {
             }
             Ok(children)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exclusion_is_checked_before_probing_any_focused_control() {
+        let desktop = FakeDesktop::new();
+        desktop
+            .configure_exclusions(&["ORG.EXAMPLE.HIDDEN".to_owned()])
+            .unwrap();
+        assert!(desktop.core().metadata().is_empty());
+        let excluded = desktop.core().exclusions();
+        let mut window = WindowIdentity {
+            id: "42".into(),
+            process_id: Some(7),
+            app: Some("org.example.editor".into()),
+            lifetime: None,
+        };
+        assert!(allowed(&window, excluded).is_ok());
+        window.app = Some("org.example.hidden".into());
+        assert_eq!(allowed(&window, excluded), Err(QueryFailed));
+        window.app = None;
+        assert_eq!(allowed(&window, excluded), Err(QueryFailed));
     }
 }

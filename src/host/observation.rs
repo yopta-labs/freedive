@@ -388,17 +388,10 @@ pub(super) fn crop(
     );
     if let Some((w, h)) = max_size
         && (width > w || height > h)
-        && (x, y, width, height) == (0, 0, frame.width(), frame.height())
     {
-        return crate::resize::fit(frame, w, h);
+        return crate::resize::fit_region(frame, (x, y, width, height), w, h);
     }
-    let cropped = imageops::crop_imm(frame, x, y, width, height).to_image();
-    if let Some((w, h)) = max_size
-        && (width > w || height > h)
-    {
-        return crate::resize::fit(&cropped, w, h);
-    }
-    cropped
+    imageops::crop_imm(frame, x, y, width, height).to_image()
 }
 
 #[cfg(test)]

@@ -3,6 +3,7 @@ use core_graphics::event::{CGEventTap, CGEventTapOptions, CGEventTapPlacement, C
 use std::{
     cell::{Cell, RefCell},
     ffi::c_void,
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 unsafe extern "C" {
@@ -128,17 +129,87 @@ fn classify(
     })
 }
 
-pub(super) fn events(
+pub(super) type Events = BoxStream<'static, Result<InputEvent, DesktopError>>;
+
+enum Activation {
+    Immediate,
+    FirstPoll,
+}
+
+struct InputQueue {
+    tx: tokio::sync::mpsc::Sender<Result<InputEvent, DesktopError>>,
+    receiving: Arc<AtomicBool>,
+}
+
+impl InputQueue {
+    fn new(activation: Activation) -> (Self, Events) {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(512);
+        let receiving = Arc::new(AtomicBool::new(matches!(activation, Activation::Immediate)));
+        let mut start = Some(receiving.clone());
+        let events = futures::stream::poll_fn(move |cx| {
+            if let Some(flag) = start.take() {
+                flag.store(true, Ordering::Release);
+            }
+            rx.poll_recv(cx)
+        });
+        (Self { tx, receiving }, Box::pin(events))
+    }
+
+    fn push(
+        &self,
+        kind: Event,
+        key: impl FnOnce() -> u16,
+        classify: impl FnOnce() -> Option<InputEvent>,
+    ) -> Result<(), &'static str> {
+        if matches!(
+            kind,
+            Event::TapDisabledByTimeout | Event::TapDisabledByUserInput
+        ) {
+            return Err("CGEventTap disabled");
+        }
+        // Пока владелец не начал читать поток, сохраняем только экстренную остановку.
+        let accept = self.receiving.load(Ordering::Acquire)
+            || (matches!(kind, Event::KeyDown) && key() == KeyCode::ESCAPE);
+        if !accept {
+            return Ok(());
+        }
+        if let Some(event) = classify() {
+            self.tx
+                .try_send(Ok(event))
+                .map_err(|_| "CGEventTap queue overflow")?;
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn events(screens: Arc<RwLock<Vec<Screen>>>) -> Events {
+    match subscribe(screens, Activation::Immediate) {
+        Ok((events, installed)) => {
+            let _ = installed.recv();
+            events
+        }
+        Err(error) => Box::pin(futures::stream::once(async move { Err(error) })),
+    }
+}
+
+pub(super) fn prepare(screens: Arc<RwLock<Vec<Screen>>>) -> Result<Events, DesktopError> {
+    let (events, installed) = subscribe(screens, Activation::FirstPoll)?;
+    installed
+        .recv_timeout(std::time::Duration::from_secs(3))
+        .map_err(|_| DesktopError::Unavailable("CGEventTapCreate".into()))?;
+    Ok(events)
+}
+
+fn subscribe(
     screens: Arc<RwLock<Vec<Screen>>>,
-) -> BoxStream<'static, Result<InputEvent, DesktopError>> {
+    activation: Activation,
+) -> Result<(Events, std::sync::mpsc::Receiver<()>), DesktopError> {
     use Event::*;
-    if let Err(error) = require_permission(
+    require_permission(
         unsafe { CGPreflightListenEventAccess() },
         "Input Monitoring",
-    ) {
-        return Box::pin(futures::stream::once(async move { Err(error) }));
-    }
-    let (tx, rx) = tokio::sync::mpsc::channel(512);
+    )?;
+    let (queue, events) = InputQueue::new(activation);
     let (ready, installed) = std::sync::mpsc::channel();
     let result = std::thread::Builder::new()
         .name("Quartz input".into())
@@ -166,20 +237,19 @@ pub(super) fn events(
                     FlagsChanged,
                 ],
                 |_, kind, event| {
-                    if matches!(kind, TapDisabledByTimeout | TapDisabledByUserInput) {
-                        stopped.set(Some("CGEventTap disabled"));
-                    } else if let Some(event) =
-                        classify(event, kind, &screens.read().unwrap(), &mut f8.borrow_mut())
-                        && tx.try_send(Ok(event)).is_err()
-                    {
-                        stopped.set(Some("CGEventTap queue overflow"));
+                    if let Err(reason) = queue.push(
+                        kind,
+                        || event.get_integer_value_field(Field::KEYBOARD_EVENT_KEYCODE) as u16,
+                        || classify(event, kind, &screens.read().unwrap(), &mut f8.borrow_mut()),
+                    ) {
+                        stopped.set(Some(reason));
                     }
                     CallbackResult::Keep
                 },
                 || {
                     let _ = ready.send(());
                     // Deliver each event immediately, bounding shutdown time when idle.
-                    while !tx.is_closed() && stopped.get().is_none() {
+                    while !queue.tx.is_closed() && stopped.get().is_none() {
                         unsafe {
                             CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.1, 1);
                         }
@@ -187,21 +257,123 @@ pub(super) fn events(
                 },
             );
             if result.is_err() {
-                let _ = tx.blocking_send(Err(DesktopError::Unavailable("CGEventTapCreate".into())));
+                let _ = queue
+                    .tx
+                    .blocking_send(Err(DesktopError::Unavailable("CGEventTapCreate".into())));
             } else if let Some(error) = stopped.get() {
-                let _ = tx.blocking_send(Err(DesktopError::Backend(error.into())));
+                let _ = queue
+                    .tx
+                    .blocking_send(Err(DesktopError::Backend(error.into())));
             }
         });
-    if let Err(error) = result {
-        return Box::pin(futures::stream::once(async move {
-            Err(DesktopError::Backend(error.to_string()))
-        }));
+    result.map_err(|error| DesktopError::Backend(error.to_string()))?;
+    Ok((events, installed))
+}
+
+#[cfg(test)]
+mod startup {
+    use super::*;
+    use futures::{FutureExt, StreamExt};
+
+    fn physical(kind: InputKind) -> InputEvent {
+        InputEvent {
+            source: InputSource::Physical,
+            at: Instant::now(),
+            server_time_ms: None,
+            kind,
+        }
     }
-    // Install the tap before the first action can post an event.
-    let _ = installed.recv();
-    Box::pin(futures::stream::unfold(rx, |mut rx| async move {
-        rx.recv().await.map(|event| (event, rx))
-    }))
+
+    fn motion() -> Option<InputEvent> {
+        Some(physical(InputKind::Motion { dx: 21., dy: -9. }))
+    }
+
+    #[test]
+    fn startup_flood_does_not_fill_the_queue_or_lose_double_escape() {
+        let (queue, mut events) = InputQueue::new(Activation::FirstPoll);
+        let escape = physical(InputKind::Key {
+            key: "Escape".into(),
+            pressed: true,
+        });
+        for _ in 0..2 {
+            for _ in 0..2048 {
+                for kind in [
+                    Event::MouseMoved,
+                    Event::LeftMouseDown,
+                    Event::ScrollWheel,
+                    Event::KeyDown,
+                ] {
+                    queue
+                        .push(kind, || KeyCode::F8, || panic!("premature input"))
+                        .unwrap();
+                }
+            }
+            queue
+                .push(Event::KeyDown, || KeyCode::ESCAPE, || Some(escape.clone()))
+                .unwrap();
+        }
+        for _ in 0..2 {
+            assert_eq!(
+                events.next().now_or_never().unwrap().unwrap().unwrap(),
+                escape
+            );
+        }
+        assert!(events.next().now_or_never().is_none());
+    }
+
+    #[test]
+    fn pending_first_poll_enables_physical_takeover_and_live_overflow_is_fatal() {
+        let (queue, mut events) = InputQueue::new(Activation::FirstPoll);
+        assert!(events.next().now_or_never().is_none());
+        let click = physical(InputKind::Button {
+            button: MouseButton::Left,
+            pressed: true,
+            on_overlay: false,
+        });
+        queue
+            .push(
+                Event::LeftMouseDown,
+                || unreachable!(),
+                || Some(click.clone()),
+            )
+            .unwrap();
+        assert_eq!(
+            events.next().now_or_never().unwrap().unwrap().unwrap(),
+            click
+        );
+        for _ in 0..queue.tx.max_capacity() {
+            queue
+                .push(Event::MouseMoved, || unreachable!(), motion)
+                .unwrap();
+        }
+        assert_eq!(
+            queue.push(Event::MouseMoved, || unreachable!(), motion),
+            Err("CGEventTap queue overflow")
+        );
+    }
+
+    #[test]
+    fn reconnect_preserves_the_first_physical_event_even_before_polling() {
+        let (queue, mut events) = InputQueue::new(Activation::Immediate);
+        queue
+            .push(Event::MouseMoved, || unreachable!(), motion)
+            .unwrap();
+        let first = events.next().now_or_never().unwrap().unwrap().unwrap();
+        assert_eq!(first.source, InputSource::Physical);
+        assert_eq!(first.kind, InputKind::Motion { dx: 21., dy: -9. });
+    }
+
+    #[test]
+    fn disabled_tap_always_stops_the_monitor() {
+        let (queue, mut events) = InputQueue::new(Activation::FirstPoll);
+        for kind in [Event::TapDisabledByTimeout, Event::TapDisabledByUserInput] {
+            assert_eq!(
+                queue.push(kind, || unreachable!(), || unreachable!()),
+                Err("CGEventTap disabled")
+            );
+            assert!(events.next().now_or_never().is_none());
+        }
+    }
 }
 
 #[cfg(test)]

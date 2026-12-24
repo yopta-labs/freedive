@@ -534,6 +534,74 @@ fn client(listener: &TcpListener, dialect: &str) -> Live {
     .unwrap()
 }
 
+#[tokio::test]
+async fn realtime_errors_preserve_terminal_usage_without_exposing_provider_data() {
+    let detail = |code: &str| json!({"code":code,"message":"private transcript and credentials"});
+    for (packet, expected, totals) in [
+        (
+            json!({"type":"error","error":detail("invalid_api_key")}),
+            401,
+            (0, 0),
+        ),
+        (
+            json!({"type":"response.done","response":{
+                "id":"active","status":"failed",
+                "status_details":{"type":"failed","error":detail("rate_limit_exceeded")},
+                "usage":{"input_tokens":19,"output_tokens":4}
+            }}),
+            429,
+            (19, 4),
+        ),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let live = client(&listener, "openai-realtime");
+        let (state, mut stream) = ExchangeContext::open(
+            snapshot(),
+            || None,
+            || Brain::open(&live, ctx(), futures::stream::pending().boxed()),
+        );
+        let peer = async {
+            let mut ws = accept_async(listener.accept().await.unwrap().0)
+                .await
+                .unwrap();
+            write(&mut ws, json!({"type":"session.created"})).await;
+            let setup = read(&mut ws).await;
+            write(
+                &mut ws,
+                json!({"type":"session.updated","session":setup["session"]}),
+            )
+            .await;
+            write(
+                &mut ws,
+                json!({"type":"response.created","response":{"id":"active"}}),
+            )
+            .await;
+            write(&mut ws, packet).await;
+        };
+        let receive = async {
+            let BrainEvent::EpochStarted {
+                connection_id,
+                prompt_epoch,
+            } = stream.next().await.unwrap().unwrap()
+            else {
+                panic!("expected realtime epoch");
+            };
+            state.send_modify(|s| {
+                s.response.exchange.connection_id = connection_id;
+                s.response.exchange.prompt_epoch = prompt_epoch;
+            });
+            stream.next().await.unwrap().unwrap_err()
+        };
+        let ((), error) = timeout(WAIT, async { tokio::join!(peer, receive) })
+            .await
+            .unwrap();
+        assert_eq!(error.http_status(), Some(expected));
+        assert!(!format!("{error:?}").contains("private"));
+        let usage = Brain::usage(&live);
+        assert_eq!((usage.input_tokens, usage.output_tokens), totals);
+    }
+}
+
 impl Client {
     async fn open(dialect: &str) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

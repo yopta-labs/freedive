@@ -1389,6 +1389,8 @@ async fn priced_turns_persist_individual_costs_and_replayable_click_history() {
     });
     let ledger = Arc::new(JsonlLedger::new(dir.path().join("telemetry")).unwrap());
     let runtime = ControlRuntime {
+        local_voice_events: false,
+        tool_repaint_delay: std::time::Duration::ZERO,
         voice_output: None,
         pricing: Some(Arc::new(|u| quote_micro_usd("openai", "gpt-4o", &u))),
         telemetry: Some((

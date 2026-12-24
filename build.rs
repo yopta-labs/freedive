@@ -26,6 +26,9 @@ fn main() {
         let input = "src/overlay/macos/input.m";
         println!("cargo:rerun-if-changed={input}");
         build.clone().file(input).compile("freedive_input");
+        let labels = "src/models/brain/screen_labels.m";
+        println!("cargo:rerun-if-changed={labels}");
+        build.clone().file(labels).compile("freedive_screen_labels");
         build.file(file).compile("freedive_capture");
         for framework in [
             "AVFoundation",
@@ -34,6 +37,7 @@ fn main() {
             "CoreVideo",
             "AudioToolbox",
             "CoreGraphics",
+            "Vision",
         ] {
             println!("cargo:rustc-link-lib=framework={framework}");
         }

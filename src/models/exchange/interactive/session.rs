@@ -1253,10 +1253,8 @@ impl Session {
                     if std::mem::take(&mut self.interrupted) {
                         continue;
                     }
-                    if matches!(status, Completion::Failed) {
-                        return Err(ModelError::Protocol(
-                            "Realtime response did not complete".into(),
-                        ));
+                    if let Completion::Failed(error) = status {
+                        return Err(error);
                     }
                     self.audio_pending = false;
                     if matches!(status, Completion::Cancelled) {

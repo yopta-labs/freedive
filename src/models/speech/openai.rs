@@ -13,7 +13,8 @@ use tokio::time::{Duration, Instant, timeout_at};
 use uuid::Uuid;
 
 use super::{
-    Ctx, Input, ModelError, Output, Pcm, ProfileConfig, Speech, SpeechEvent, keyword::open_epoch,
+    Ctx, Input, ModelError, Output, Pcm, ProfileConfig, Speech, SpeechEvent, TranscriptionStage,
+    keyword::open_epoch,
 };
 use crate::models::brain::transport::{Events, Transport, invalid_response, output};
 use crate::models::exchange::{
@@ -26,6 +27,12 @@ const BLOCK: usize = RATE / 50;
 const PRE_ROLL: usize = 4 * BLOCK; // 80 ms, including the first loud block
 const MIN_FLOOR: f32 = 160.0;
 const MAX_FLOOR: f32 = 512.0;
+const MIC_MIN_FLOOR: f32 = 40.0;
+const MIC_MAX_FLOOR: f32 = 960.0;
+const MIC_STRONG: f32 = 1_280.0;
+const MIC_WINDOW: usize = RATE / 100;
+const MIC_PRE_ROLL: usize = RATE / 10;
+const MIC_ONSET_RATIO: f32 = 2.25;
 pub(super) const MAX_SAMPLES: usize = RATE * 30;
 const SILENCE: usize = RATE * 2 / 5;
 const PREVIEW_CHARS: usize = 512;
@@ -36,6 +43,11 @@ fn stream_rejected(message: &str) -> bool {
         .split_once(" (")
         .map_or(message, |(status, _)| status);
     matches!(status, "HTTP 400" | "HTTP 422" | "HTTP 501")
+}
+
+fn supports_streaming(endpoint: &url::Url, model: &str) -> bool {
+    // RouterAI возвращает одну расшифровку JSON на весь аудиофайл.
+    model != "whisper-1" && endpoint.host_str() != Some("routerai.ru")
 }
 
 #[derive(Clone)]
@@ -64,14 +76,14 @@ impl Transcriber {
         let model = profile
             .model_id()
             .ok_or_else(|| ModelError::Config("Transcription requires a model".into()))?;
+        let url = url::Url::parse(endpoint)
+            .map_err(|_| ModelError::Config("Invalid speech endpoint".into()))?;
         Ok(Self {
             billing,
             timeout_secs: profile.timeout_secs,
-            local: url::Url::parse(endpoint)
-                .ok()
-                .is_some_and(|url| super::loopback(&url)),
+            local: super::loopback(&url),
             transport,
-            streaming: Arc::new(AtomicBool::new(model != "whisper-1")),
+            streaming: Arc::new(AtomicBool::new(supports_streaming(&url, &model))),
             model,
         })
     }
@@ -226,8 +238,37 @@ fn block_level(block: &[i16]) -> (f32, usize) {
     (rms, block.len() - last - 1)
 }
 
+#[derive(Default)]
+struct LevelRun {
+    low: f32,
+    high: f32,
+    samples: usize,
+}
+
+impl LevelRun {
+    fn push(&mut self, level: f32, samples: usize) {
+        self.low = if self.samples == 0 {
+            level
+        } else {
+            self.low.min(level)
+        };
+        self.high = self.high.max(level);
+        self.samples += samples;
+    }
+
+    fn steady(&self) -> bool {
+        self.high <= self.low * 1.45
+    }
+
+    fn background(&self) -> f32 {
+        ((self.low + self.high) * 0.5).clamp(MIC_MIN_FLOOR, MIC_MAX_FLOOR)
+    }
+}
+
 struct VoiceGate {
     floor: f32,
+    levels: LevelRun,
+    peak: f32,
     pre_roll: VecDeque<i16>,
     controlled: bool,
     pending_samples: usize,
@@ -237,10 +278,12 @@ struct VoiceGate {
 }
 
 impl VoiceGate {
-    fn new() -> Self {
+    fn new(controlled: bool) -> Self {
         Self {
-            floor: MIN_FLOOR,
-            controlled: false,
+            floor: if controlled { MIC_MIN_FLOOR } else { MIN_FLOOR },
+            levels: LevelRun::default(),
+            peak: 0.0,
+            controlled,
             pre_roll: VecDeque::with_capacity(PRE_ROLL),
             pending_samples: 0,
             in_speech: false,
@@ -256,6 +299,17 @@ impl VoiceGate {
     }
 
     fn starts(&mut self, block: &[i16], level: f32) -> bool {
+        if self.controlled {
+            if self.mic_onset(block.len(), level) {
+                self.peak = self.levels.high;
+                self.levels = LevelRun::default();
+                self.pending_samples = 0;
+                return true;
+            }
+            self.pending_samples = self.levels.samples;
+            self.buffer(block, MIC_PRE_ROLL + self.pending_samples);
+            return false;
+        }
         let loud = level >= 3.0 * self.floor;
         if (loud && self.pending_samples != 0) || (level == 0.0 && self.isolated_burst()) {
             self.pending_samples = 0;
@@ -271,17 +325,74 @@ impl VoiceGate {
             let alpha = if level > self.floor { 0.40 } else { 0.05 };
             self.floor = (self.floor + alpha * (level - self.floor)).clamp(MIN_FLOOR, MAX_FLOOR);
         }
-        if level == 0.0 && !self.controlled {
+        if level == 0.0 {
             self.pre_roll.clear();
         } else {
-            let excess = (self.pre_roll.len() + block.len()).saturating_sub(if self.controlled {
-                RATE / 10 + BLOCK
-            } else {
-                PRE_ROLL
-            });
-            self.pre_roll.drain(..excess);
-            self.pre_roll.extend(block);
+            self.buffer(block, PRE_ROLL);
         }
+        false
+    }
+
+    fn buffer(&mut self, block: &[i16], limit: usize) {
+        let excess = (self.pre_roll.len() + block.len()).saturating_sub(limit);
+        self.pre_roll.drain(..excess);
+        self.pre_roll.extend(block);
+    }
+
+    fn mic_onset(&mut self, samples: usize, level: f32) -> bool {
+        if level < MIC_ONSET_RATIO * self.floor {
+            self.levels = LevelRun::default();
+            let alpha = if level > self.floor { 0.4 } else { 0.1 };
+            self.floor =
+                (self.floor + alpha * (level - self.floor)).clamp(MIC_MIN_FLOOR, MIC_MAX_FLOOR);
+            return false;
+        }
+        if (self.levels.high >= MIC_STRONG) != (level >= MIC_STRONG) {
+            self.levels = LevelRun::default();
+        }
+        self.levels.push(level, samples);
+        // Тихую речь отличаем по изменению громкости, ровный сигнал относим к фону.
+        if (level >= MIC_STRONG && self.levels.samples >= 2 * BLOCK) || !self.levels.steady() {
+            return true;
+        }
+        if self.levels.samples >= MIC_PRE_ROLL {
+            self.floor = self.levels.background();
+            self.levels = LevelRun::default();
+        }
+        false
+    }
+
+    fn quiet_block(&mut self, samples: usize, level: f32) -> bool {
+        if level < 2.0 * self.floor {
+            self.levels = LevelRun::default();
+            self.quiet += samples;
+            if self.controlled && self.quiet >= RATE / 10 && level < self.floor {
+                self.floor = (self.floor * 0.9 + level * 0.1).max(MIC_MIN_FLOOR);
+            }
+            return true;
+        }
+        if !self.controlled {
+            return false;
+        }
+        self.peak = self.peak.max(level);
+        // При известном уровне фона не отрезаем более тихое продолжение речи.
+        if level < MIC_STRONG
+            && level * MIC_ONSET_RATIO < self.peak
+            && (self.floor == MIC_MIN_FLOOR || level >= 3.0 * self.floor)
+            && (self.quiet < MIC_WINDOW || self.levels.samples > 0)
+        {
+            self.levels.push(level, samples);
+            if self.levels.steady() {
+                // Ровный хвост не должен превращать короткий импульс в целую команду.
+                self.quiet += samples;
+                if self.levels.samples >= 8 * BLOCK {
+                    self.floor = self.levels.background();
+                    self.levels = LevelRun::default();
+                }
+                return true;
+            }
+        }
+        self.levels = LevelRun::default();
         false
     }
 }
@@ -300,8 +411,7 @@ fn segments(
     local: bool,
 ) -> Output<(u64, Segment)> {
     output(ctx, move |events| async move {
-        let mut gate = VoiceGate::new();
-        gate.controlled = policy.is_some();
+        let mut gate = VoiceGate::new(policy.is_some());
         let eot = policy.as_mut().and_then(|p| p.eot.take());
         let forwarding = policy.as_mut().and_then(|p| p.gate.take());
         let mut epoch = 0;
@@ -310,14 +420,16 @@ fn segments(
         let (early, silence, minimum, check) = policy.map_or((SILENCE, SILENCE, 0, None), |cfg| {
             (cfg.early, cfg.silence, cfg.minimum, cfg.check)
         });
-        let mut block = Vec::with_capacity(BLOCK);
+        // Окна live-ввода по 10 мс совпадают с границей раннего распознавания в 250 мс.
+        let window = if gate.controlled { MIC_WINDOW } else { BLOCK };
+        let mut block = Vec::with_capacity(window);
         let mut speculative = false;
         let mut rolled = false;
         let mut voiced = 0;
         let mut frame = Vec::new().into_iter();
         loop {
             let mut eof = false;
-            while block.len() < BLOCK {
+            while block.len() < window {
                 if let Some(sample) = frame.next() {
                     block.push(sample);
                     if gate.samples.len() + block.len() == MAX_SAMPLES {
@@ -344,8 +456,7 @@ fn segments(
                     if current != epoch {
                         // Never join pre-roll or an unfinished utterance across a closed gate.
                         epoch = current;
-                        gate = VoiceGate::new();
-                        gate.controlled = true;
+                        gate = VoiceGate::new(true);
                         block.clear();
                         previous_tail.clear();
                         extended = false;
@@ -381,9 +492,7 @@ fn segments(
                 }
             }
             gate.samples.extend_from_slice(&block);
-            if level < 2.0 * gate.floor {
-                gate.quiet += block.len();
-            } else {
+            if !gate.quiet_block(block.len(), level) {
                 let previous = voiced;
                 voiced += block.len() - padding;
                 if previous < minimum && voiced >= minimum {
@@ -426,7 +535,7 @@ fn segments(
                 speculative = false;
             } else if eof || full || pause {
                 if gate.controlled && pause {
-                    let keep = gate.quiet.min(RATE / 10).min(gate.samples.len());
+                    let keep = gate.quiet.min(MIC_PRE_ROLL).min(gate.samples.len());
                     gate.pre_roll
                         .extend(&gate.samples[gate.samples.len() - keep..]);
                 }
@@ -495,14 +604,63 @@ impl Speech for Transcriber {
     }
 }
 
+#[derive(Default)]
+struct Utterance {
+    prefix: String,
+    discard: bool,
+    progress: Option<super::TranscriptionProgress>,
+}
+
+impl Utterance {
+    fn report(&self, stage: TranscriptionStage) {
+        if let Some(report) = &self.progress {
+            report(stage);
+        }
+    }
+
+    async fn upload(
+        &mut self,
+        upload: impl Future<Output = Result<String, ModelError>>,
+        finish: bool,
+        controlled: bool,
+    ) -> Result<(), ModelError> {
+        if finish {
+            self.report(TranscriptionStage::Recognizing);
+        }
+        match upload.await {
+            Ok(done) => append_segment(&mut self.prefix, &done),
+            Err(ModelError::DeadlineExceeded) if controlled => {
+                // Пропуск фрагмента отменяет всю фразу до следующей паузы.
+                tracing::warn!("Speech upload timed out, dropping incomplete utterance");
+                self.prefix.clear();
+                self.discard = true;
+                self.report(TranscriptionStage::TimedOut);
+            }
+            Err(error) => return Err(error),
+        }
+        Ok(())
+    }
+
+    fn finish(&mut self) -> Option<String> {
+        if std::mem::take(&mut self.discard) {
+            return None;
+        }
+        if self.prefix.trim().is_empty() {
+            self.report(TranscriptionStage::Empty);
+        }
+        Some(std::mem::take(&mut self.prefix))
+    }
+}
+
 impl Transcriber {
     fn recognize(
         &self,
         ctx: Ctx,
         pcm: Input<Pcm>,
-        policy: Option<super::CapturePolicy>,
+        mut policy: Option<super::CapturePolicy>,
     ) -> Output<SpeechEvent> {
         let controlled = policy.is_some();
+        let progress = policy.as_mut().and_then(|p| p.progress.take());
         let forwarding = policy.as_ref().and_then(|p| p.gate.clone());
         let free = self.local
             && self
@@ -532,8 +690,10 @@ impl Transcriber {
             // Dropping this single speculative future cancels its HTTP request.
             let mut active: Option<BoxFuture<'_, Result<String, ModelError>>> = None;
             let mut text: Option<String> = None;
-            let mut prefix = String::new();
-            let mut discard = false;
+            let mut utterance = Utterance {
+                progress,
+                ..Default::default()
+            };
             let mut epoch = 0;
             loop {
                 let chunk = tokio::select! {
@@ -543,7 +703,7 @@ impl Transcriber {
                         active = None;
                         // Retry a failed speculative upload only at commit.
                         if let Ok(done) = result {
-                            let mut hypothesis = preview(&prefix);
+                            let mut hypothesis = preview(&utterance.prefix);
                             append_segment(&mut hypothesis, &done);
                             events.emit(SpeechEvent::Partial(preview(&hypothesis))).await?;
                             text = Some(done);
@@ -562,14 +722,14 @@ impl Transcriber {
                     epoch = current;
                     active = None;
                     text = None;
-                    prefix.clear();
-                    discard = false;
+                    utterance.prefix.clear();
+                    utterance.discard = false;
                 }
                 match segment {
                     Segment::Start => events.emit(SpeechEvent::SpeechStarted).await?,
                     Segment::Early(samples) => {
-                        if !discard {
-                            active = Some(request(samples, prefix.is_empty(), epoch));
+                        if !utterance.discard {
+                            active = Some(request(samples, utterance.prefix.is_empty(), epoch));
                         }
                     }
                     Segment::Retract => {
@@ -579,36 +739,24 @@ impl Transcriber {
                     }
                     Segment::Upload { samples, finish } => {
                         if let Some(done) = text.take() {
-                            append_segment(&mut prefix, &done);
-                        } else if !discard && !samples.is_empty() {
-                            let show_preview = finish && prefix.is_empty();
+                            append_segment(&mut utterance.prefix, &done);
+                        } else if !utterance.discard && !samples.is_empty() {
+                            let show_preview = finish && utterance.prefix.is_empty();
                             let upload = active
                                 .take()
                                 .unwrap_or_else(|| request(samples, show_preview, epoch));
-                            match upload.await {
-                                Ok(done) => append_segment(&mut prefix, &done),
+                            match utterance.upload(upload, finish, controlled).await {
+                                Ok(()) => {}
                                 Err(ModelError::Cancelled) if open_epoch(gate) != Some(epoch) => {
                                     continue;
-                                }
-                                Err(ModelError::DeadlineExceeded) if controlled => {
-                                    // A missing segment invalidates the whole command.
-                                    // Keep draining the same mic through its next pause.
-                                    tracing::warn!(
-                                        "Speech upload timed out, dropping incomplete utterance"
-                                    );
-                                    prefix.clear();
-                                    discard = true;
                                 }
                                 Err(error) => return Err(error),
                             }
                         }
                         if finish {
-                            if !discard {
-                                events
-                                    .emit(SpeechEvent::Final(std::mem::take(&mut prefix)))
-                                    .await?;
+                            if let Some(text) = utterance.finish() {
+                                events.emit(SpeechEvent::Final(text)).await?;
                             }
-                            discard = false;
                             events.emit(SpeechEvent::SpeechEnded).await?;
                         }
                     }
@@ -664,7 +812,171 @@ fn multipart(
 
 #[cfg(test)]
 mod tests {
-    use super::stream_rejected;
+    use super::*;
+    use crate::models::speech::CapturePolicy;
+    use futures::{TryStreamExt, stream};
+
+    fn tone(levels: &[i16]) -> Pcm {
+        levels
+            .iter()
+            .flat_map(|&rms| {
+                (0..BLOCK).map(move |n| {
+                    let phase = std::f32::consts::TAU * (n as f32 + 0.5) / 80.0;
+                    (std::f32::consts::SQRT_2 * f32::from(rms) * phase.sin()).round() as i16
+                })
+            })
+            .collect()
+    }
+
+    async fn live(audio: &[i16], packet: usize) -> Vec<Segment> {
+        let ctx = Ctx {
+            budget: None,
+            memory: Default::default(),
+            execution_mode: Default::default(),
+            command_origin: None,
+            session_id: "synthetic".into(),
+            generation_id: 1,
+            deadline: Instant::now() + Duration::from_secs(5),
+            cancellation_token: Default::default(),
+        };
+        let policy = CapturePolicy {
+            echo: None,
+            progress: None,
+            eot: None,
+            hints: None,
+            gate: None,
+            early: RATE / 4,
+            silence: RATE * 3 / 5,
+            minimum: RATE / 10,
+            check: None,
+            restricted: None,
+            local_only: false,
+        };
+        let frames: Vec<_> = audio.chunks(packet).map(<[_]>::to_vec).collect();
+        segments(ctx, stream::iter(frames).boxed(), Some(policy), false)
+            .map_ok(|(_, segment)| segment)
+            .try_collect()
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn live_cold_start_learns_hum_without_upload_or_losing_next_command() {
+        for rms in [110, 189, 502, 513, 750, 900] {
+            let hum = tone(&[rms, rms + 10, rms - 5, rms - 10, rms]).repeat(310);
+            let voice = tone(&[2400; 10]);
+            let pause = tone(&[rms; 30]);
+            let clip = [hum, voice.clone(), pause.clone()].concat();
+            let events = live(&clip, BLOCK).await;
+            let [
+                Segment::Start,
+                Segment::Upload {
+                    samples,
+                    finish: true,
+                },
+            ] = &events[..]
+            else {
+                panic!("unexpected number of events at RMS {rms}: {}", events.len());
+            };
+            assert!(samples.ends_with(&[voice, pause].concat()));
+            assert_eq!(samples.len(), 45 * BLOCK);
+        }
+    }
+
+    #[tokio::test]
+    async fn live_quiet_onset_retains_preroll_and_does_not_commit_a_mid_phrase_pause() {
+        let lead = tone(&[24; 5]);
+        let phrase = tone(&[112, 181, 139, 107, 151, 221, 110]);
+        let pause = tone(&[22; 30]);
+        let clip = [lead, phrase.clone(), tone(&[24; 17]), phrase, pause].concat();
+        for size in [113, BLOCK, 960] {
+            let events = live(&clip, size).await;
+            let [
+                Segment::Start,
+                Segment::Upload {
+                    samples,
+                    finish: true,
+                },
+            ] = &events[..]
+            else {
+                panic!("unexpected number of events: {}", events.len());
+            };
+            assert_eq!(samples.len(), clip.len());
+            assert_eq!(samples, &clip);
+        }
+    }
+
+    #[tokio::test]
+    async fn live_immediate_speech_can_finish_on_a_steady_nonzero_background() {
+        let voice = tone(&[2500; 10]);
+        let clip = [voice, tone(&[380; 30])].concat();
+        let events = live(&clip, BLOCK).await;
+        assert!(
+            matches!(events.as_slice(), [Segment::Start, Segment::Upload { samples, finish: true }] if *samples == clip)
+        );
+        let cut = live(&clip[..clip.len() - 1], BLOCK).await;
+        assert!(matches!(cut.as_slice(), [Segment::Start]));
+    }
+
+    #[tokio::test]
+    async fn live_short_burst_in_noise_never_starts_an_action() {
+        let clip = [tone(&[520; 4]), tone(&[2400; 4]), tone(&[520; 40])].concat();
+        assert!(live(&clip, BLOCK).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn live_learned_background_keeps_quieter_syllables_after_a_loud_onset() {
+        let speech = [tone(&[2200; 25]), tone(&[750; 40]), tone(&[2400; 6])].concat();
+        let pause = tone(&[300; 30]);
+        let clip = [tone(&[300; 50]), speech.clone(), pause.clone()].concat();
+        let events = live(&clip, BLOCK).await;
+        let [
+            Segment::Start,
+            Segment::Upload {
+                samples,
+                finish: true,
+            },
+        ] = &events[..]
+        else {
+            panic!("unexpected number of events: {}", events.len());
+        };
+        assert!(samples.ends_with(&[speech, pause].concat()));
+    }
+
+    #[tokio::test]
+    async fn progress_reports_timeout_and_empty_text_without_reusing_a_stale_prefix() {
+        use TranscriptionStage::*;
+        use std::future::ready;
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut utterance = Utterance {
+            progress: Some(Arc::new(move |stage| tx.send(stage).unwrap())),
+            ..Default::default()
+        };
+        utterance
+            .upload(ready(Ok("Нажми".into())), false, true)
+            .await
+            .unwrap();
+        assert!(rx.try_recv().is_err());
+        utterance
+            .upload(ready(Err(ModelError::DeadlineExceeded)), true, true)
+            .await
+            .unwrap();
+        assert_eq!(utterance.finish(), None);
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), [Recognizing, TimedOut]);
+        utterance
+            .upload(ready(Ok(" ".into())), true, true)
+            .await
+            .unwrap();
+        assert_eq!(utterance.finish().as_deref(), Some(" "));
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), [Recognizing, Empty]);
+        utterance
+            .upload(ready(Ok("Открой папку".into())), true, true)
+            .await
+            .unwrap();
+        assert_eq!(utterance.finish().as_deref(), Some("Открой папку"));
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), [Recognizing]);
+    }
 
     #[test]
     fn retry_only_recognized_http_statuses_with_or_without_details() {
@@ -680,5 +992,27 @@ mod tests {
         ] {
             assert!(!stream_rejected(other));
         }
+    }
+}
+
+#[cfg(test)]
+mod router_tests {
+    use super::*;
+
+    #[test]
+    fn routerai_audio_uses_multipart_without_stream_and_does_not_change_other_gateways() {
+        let model = "openai/gpt-4o-mini-transcribe";
+        let api = url::Url::parse("https://routerai.ru/api/v1").unwrap();
+        let other = url::Url::parse("https://example.org/api/v1").unwrap();
+        let form = multipart(
+            "boundary",
+            model,
+            Some("ru"),
+            &[0; 320],
+            supports_streaming(&api, model),
+        );
+        assert!(!String::from_utf8_lossy(&form).contains("name=\"stream\""));
+        assert!(supports_streaming(&other, model));
+        assert!(!supports_streaming(&other, "whisper-1"));
     }
 }

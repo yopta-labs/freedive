@@ -14,6 +14,7 @@ pub struct ProvisionalOrigin {
 
 pub(super) struct Turn {
     pub(super) still_requested: bool,
+    pub(super) tool_progress: gate::ToolProgress,
     pub(super) origin: ProposalOrigin,
     pub(super) answer: String,
     pub(super) deadline: Instant,
@@ -63,6 +64,15 @@ impl Owner {
         let caps = self.desktop.capabilities();
         (caps.physical_input_monitoring && caps.intervention.is_some())
             || self.desktop.external_intervention()
+    }
+
+    pub(super) fn optional_monitor(&self) -> bool {
+        let caps = self.desktop.capabilities();
+        !self.runtime.local_voice_events && caps.capture && !caps.input_injection
+    }
+
+    fn studio_needs_monitor(&self) -> bool {
+        self.runtime.local_voice_events && self.monitor != MonitorState::Healthy
     }
 
     pub(super) fn require_monitor(&self) -> Result<(), ControlError> {
@@ -132,12 +142,9 @@ impl Owner {
         ) {
             return Ok(SessionResetOutcome::AgentPermissionActive);
         }
-        let caps = self.desktop.capabilities();
         let next_state = match self.status.state {
             Paused | Terminated | Editing => self.status.state,
-            _ if self.monitor == MonitorState::Failed && caps.capture && !caps.input_injection => {
-                Ready
-            }
+            _ if self.monitor == MonitorState::Failed && self.optional_monitor() => Ready,
             _ if self.monitor != MonitorState::Healthy => Paused,
             _ => Ready,
         };
@@ -177,7 +184,8 @@ impl Owner {
             self.index.instance_id,
             self.status.session_id.clone(),
         );
-        self.status.pause_cause = None;
+        self.status.pause_cause = (next_state == Paused && self.studio_needs_monitor())
+            .then_some(PauseCause::MonitorLost);
         self.status.error_pause = false;
         self.client_observation = None;
         self.capture_request = self.config.capture.clone();
@@ -356,7 +364,11 @@ impl Owner {
     }
 
     pub(super) async fn pause_for(&mut self, cause: PauseCause) -> Result<(), ControlError> {
-        self.status.pause_cause = Some(cause);
+        self.status.pause_cause = Some(if self.studio_needs_monitor() {
+            PauseCause::MonitorLost
+        } else {
+            cause
+        });
         self.status.error_pause = false;
         self.interrupt(Paused).await
     }
@@ -607,6 +619,9 @@ impl Owner {
                 Completion::Rechecked(approval, _) => {
                     self.finish_review(approval, None, Err(interrupted));
                 }
+                Completion::Reconciled(..) => {
+                    self.record_outcome(CommandOutcome::AppliedUnverified);
+                }
                 Completion::Submitted(mut reply, Some(approval), ..) => {
                     reply.tool = None;
                     self.finish_review(approval, Some(reply), Err(interrupted));
@@ -678,6 +693,7 @@ impl Owner {
                 origin,
                 answer: String::new(),
                 still_requested: false,
+                tool_progress: gate::ToolProgress::default(),
                 started: Instant::now(),
                 generation_id: self.status.generation_id,
                 steps: Vec::new(),
@@ -773,6 +789,16 @@ impl Owner {
             self.report.failure = None;
         }
         if let Some(t) = &turn {
+            if self.runtime.local_voice_events {
+                let _ = self
+                    .events
+                    .send(SessionEvent::Voice(VoiceProgress::Outcome {
+                        outcome: self.report.outcome,
+                        acted: self.command_acted,
+                        answered: !t.answer.trim().is_empty(),
+                        failure: self.report.failure,
+                    }));
+            }
             if !matches!(
                 self.report.outcome,
                 CommandOutcome::Cancelled | CommandOutcome::Stopped

@@ -47,18 +47,62 @@ fn call_index(
     Err(invalid_response())
 }
 
-pub(super) fn absorb(reply: &mut Reply, record: &Value) -> Result<bool, ModelError> {
-    let choices = record["choices"].as_array().ok_or_else(invalid_response)?;
-    let Some(choice) = choices.first() else {
-        return Ok(false);
-    }; // usage-only chunk
-    let delta = choice
-        .get("delta")
-        .filter(|v| !v.is_null())
-        .unwrap_or(&choice["message"]);
-    if let Some(text) = delta["content"].as_str() {
-        reply.text.push_str(text);
+fn append_content(reply: &mut Reply, delta: &Value) -> Result<(), ModelError> {
+    let start = reply.text.len();
+    match &delta["content"] {
+        Value::Null => {}
+        Value::String(text) => reply.text.push_str(text),
+        Value::Array(parts) => {
+            for part in parts {
+                match part["type"].as_str() {
+                    Some("text" | "output_text") => {
+                        reply
+                            .text
+                            .push_str(part["text"].as_str().ok_or_else(invalid_response)?);
+                    }
+                    Some("refusal") => {
+                        reply.refused = true;
+                        let text = part["refusal"].as_str().or_else(|| part["text"].as_str());
+                        reply.text.push_str(text.ok_or_else(invalid_response)?);
+                    }
+                    // Скрытые рассуждения и служебные поля не являются текстом ответа.
+                    _ => {}
+                }
+            }
+        }
+        _ => return Err(invalid_response()),
     }
+    if !delta["refusal"].is_null() {
+        let refusal = delta["refusal"].as_str().ok_or_else(invalid_response)?;
+        reply.refused |= !refusal.is_empty();
+        if &reply.text[start..] != refusal {
+            reply.text.push_str(refusal);
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn absorb(reply: &mut Reply, record: &Value) -> Result<bool, ModelError> {
+    // BoundedWire переносит usage в счётчик, оставляя в записи null.
+    if record["choices"].is_null() && record.get("usage").is_some() {
+        return Ok(false);
+    }
+    let choices = record["choices"].as_array().ok_or_else(invalid_response)?;
+    let Some(choice) = choices
+        .iter()
+        .find(|c| c["index"].is_null() || c["index"] == 0)
+    else {
+        return Ok(false);
+    };
+    let delta = match &choice["delta"] {
+        Value::Object(fields) if !fields.is_empty() => &choice["delta"],
+        Value::Null | Value::Object(_) => &choice["message"],
+        _ => return Err(invalid_response()),
+    };
+    if !delta["tool_calls"].is_null() && !delta["tool_calls"].is_array() {
+        return Err(invalid_response());
+    }
+    append_content(reply, delta)?;
     if let Some(raw) = delta["reasoning_content"].as_str() {
         reply.reasoning.get_or_insert_default().push_str(raw);
     }
@@ -102,7 +146,9 @@ pub(super) fn absorb(reply: &mut Reply, record: &Value) -> Result<bool, ModelErr
     }
     match &choice["finish_reason"] {
         Value::String(reason)
-            if reason == "stop" || (reason == "tool_calls" && !reply.calls.is_empty()) =>
+            if reason == "stop"
+                || (reason == "tool_calls" && !reply.calls.is_empty())
+                || (reason == "content_filter" && reply.refused && reply.calls.is_empty()) =>
         {
             Ok(true)
         }
@@ -159,4 +205,109 @@ async fn explicit_cache_opt_out_survives_live_frame_replacement() {
     assert_eq!(body["cache_prompt"], false);
     assert_eq!(body["messages"][0]["content"], "first");
     assert_eq!(body["messages"][2]["content"][1]["type"], "image_url");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{
+        brain::chat::Protocol,
+        exchange::bounded::{Assistant, Codec},
+    };
+
+    fn read(chunks: Vec<Value>, done: bool) -> Result<Assistant, ModelError> {
+        let protocol = Protocol::OpenAI {
+            effort: None,
+            disable_thinking: false,
+        };
+        let mut reply = Reply::default();
+        let mut completed = false;
+        for chunk in chunks {
+            completed = protocol.absorb(&mut reply, chunk).map_err(|e| e.error)?;
+            if completed {
+                break;
+            }
+        }
+        protocol.finish(reply, completed, done)
+    }
+
+    #[test]
+    fn chat_stream_reads_visible_parts_of_one_choice_and_ignores_usage() {
+        let reply = read(
+            vec![
+                json!({"choices":[{"index":0,"delta":{"role":"assistant","content":null}}]}),
+                json!({"usage":null}),
+                json!({"choices":[{"index":1,"delta":{"content":"other"},"finish_reason":"stop"}]}),
+                json!({"choices":[{"index":0,"delta":{"content":"Открыл "}}]}),
+                json!({"choices":[{"index":0,"delta":{"content":[
+                    {"type":"reasoning","text":"hidden"},
+                    {"type":"text","text":"окно"},
+                    {"type":"output_text","text":"."}
+                ]},"finish_reason":"stop"}]}),
+            ],
+            true,
+        )
+        .unwrap();
+        assert_eq!(reply.text, "Открыл окно.");
+        assert_eq!(
+            reply.items,
+            [json!({"role":"assistant","content":"Открыл окно."})]
+        );
+        let reply = read(
+            vec![json!({"choices":[{"delta":{}, "message":{
+                "content":[{"type":"text","text":"Ответ"}]
+            }}]})],
+            false,
+        )
+        .unwrap();
+        assert_eq!(reply.text, "Ответ");
+    }
+
+    #[test]
+    fn chat_stream_keeps_refusals_visible_and_never_dispatches_refused_calls() {
+        let refusal = json!({"choices":[{"delta":{"content":null,"refusal":"Не могу"}}]});
+        let end = json!({"choices":[{"delta":{"content":[
+            {"type":"refusal","refusal":" выполнить."}
+        ]},"finish_reason":"content_filter"}]});
+        let reply = read(vec![refusal.clone(), end], true).unwrap();
+        assert_eq!(reply.text, "Не могу выполнить.");
+        assert!(reply.calls.is_empty());
+
+        let call = json!({"choices":[{"delta":{"tool_calls":[{
+            "index":0,"id":"call_1","function":{"name":"key","arguments":"{}"}
+        }]}}]});
+        for order in [vec![call.clone(), refusal.clone()], vec![refusal, call]] {
+            assert!(matches!(read(order, true), Err(ModelError::Protocol(_))));
+        }
+        let single = json!({"choices":[{"message":{"content":"Отказ","refusal":"Отказ"}}]});
+        assert_eq!(read(vec![single], false).unwrap().text, "Отказ");
+    }
+
+    #[test]
+    fn chat_stream_rejects_empty_completions_but_allows_tools_without_text() {
+        for delta in [
+            json!({}),
+            json!({"content":"  "}),
+            json!({"reasoning_content":"hidden"}),
+            json!({"content":"ok","tool_calls":{}}),
+        ] {
+            let chunk = json!({"choices":[{"delta":delta,"finish_reason":"stop"}]});
+            assert!(matches!(
+                read(vec![chunk], true),
+                Err(ModelError::Protocol(_))
+            ));
+        }
+        let reply = read(
+            vec![
+                json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1",
+                "function":{"name":"key","arguments":"{\"chord\":"}}]}}]}),
+                json!({"choices":[{"delta":{"tool_calls":[{"index":0,
+                "function":{"arguments":"[\"Tab\"]}"}}]},"finish_reason":"tool_calls"}]}),
+            ],
+            true,
+        )
+        .unwrap();
+        assert_eq!(reply.calls.len(), 1);
+        assert_eq!(reply.calls[0].args().unwrap(), json!({"chord":["Tab"]}));
+    }
 }

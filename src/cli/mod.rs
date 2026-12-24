@@ -86,6 +86,8 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 pub enum Command {
+    #[command(hide = true)]
+    Studio,
     Events {
         #[arg(long, required = true, action = clap::ArgAction::SetTrue)]
         jsonl: bool,

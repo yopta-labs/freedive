@@ -114,9 +114,7 @@ impl Owner {
                 .and_then(|update| self.input_error(update, true))
         };
         if let Some(error) = error {
-            if let Some(reply) = reply {
-                reply.reject(error);
-            }
+            self.reject_command(reply, error);
             return;
         }
         if let Some(intent) = RememberIntent::parse(&text) {
@@ -234,8 +232,12 @@ impl Owner {
         if self.speech.is_none() {
             self.listen();
         }
+        if let Some(Update::Ready(Action::Scroll { delta, .. })) = &instant {
+            self.prepare_command(BrainInput::Text(text), reply, Some(*delta));
+            return;
+        }
         let Some(update) = instant else {
-            self.prepare_brain(BrainInput::Text(text), reply);
+            self.prepare_command(BrainInput::Text(text), reply, None);
             return;
         };
         self.hud_command = Some(Arc::from(text));
@@ -266,10 +268,11 @@ impl Owner {
         .await;
     }
 
-    pub(in crate::control::owner) fn prepare_brain(
+    fn prepare_command(
         &mut self,
         input: BrainInput,
         reply: Option<Reply<()>>,
+        scroll: Option<i32>,
     ) {
         self.hud_command = match &input {
             BrainInput::Text(text) => Some(Arc::from(text.as_str())),
@@ -282,14 +285,50 @@ impl Owner {
         let cues = self.feedback();
         self.active_command = None;
         let origin = self.proposal_origin();
+        let try_button = self.runtime.local_voice_events
+            && self.desktop.capabilities().input_injection
+            && matches!(
+                self.config.execution_mode,
+                ExecutionMode::Standard | ExecutionMode::StepConfirm
+            );
         self.job = Some(Box::pin(async move {
             let result = async {
-                work.wait(work.overlay.present_hud(scene, context)).await?;
-                cues.send(HudCueKind::Phase(HudPhase::Thinking));
-                if work.desktop.capabilities().capture {
-                    work.capture(request).await?;
+                if scroll.is_none() {
+                    work.wait(work.overlay.present_hud(scene, context)).await?;
+                    cues.send(HudCueKind::Phase(HudPhase::Thinking));
                 }
-                Ok(input)
+                if work.desktop.capabilities().capture {
+                    let frame = work.capture(request).await?;
+                    if let Some(delta) = scroll {
+                        return Ok(PreparedCommand::Instant {
+                            observation: frame.observation_id,
+                            action: Action::Scroll {
+                                target: Target::Point(instant::scroll_target(&frame)?),
+                                delta,
+                            },
+                        });
+                    }
+                    if try_button
+                        && let BrainInput::Text(text) = &input
+                        && let Some(label) = instant::button_label(text)
+                        && let Some(point) =
+                            work.wait(work.desktop.named_button(&frame, label)).await?
+                    {
+                        return Ok(PreparedCommand::Instant {
+                            observation: frame.observation_id,
+                            action: Action::Click {
+                                target: Target::Point(point),
+                                button: MouseButton::Left,
+                                count: 1,
+                            },
+                        });
+                    }
+                } else if scroll.is_some() {
+                    return Err(
+                        DesktopError::Unavailable("Screen capture unavailable".into()).into(),
+                    );
+                }
+                Ok(PreparedCommand::Brain(input))
             }
             .await;
             (work, Completion::Prompt(origin, reply, result))
@@ -524,7 +563,10 @@ impl Owner {
                         verdict: Verdict::Uncertain { .. },
                         ..
                     }),
-                ) => self.record_outcome(CommandOutcome::AppliedUnverified),
+                ) => {
+                    self.command_acted = true;
+                    self.record_outcome(CommandOutcome::AppliedUnverified);
+                }
                 Ok(ResultMsg::Planned { .. } | ResultMsg::Block(BlockOutcome::Planned { .. })) => {
                     self.record_outcome(CommandOutcome::Planned)
                 }
@@ -546,6 +588,20 @@ impl Owner {
         }
         if let Ok(ResultMsg::Executed { timings, .. }) = &mut result {
             timings.queued = reply.queued;
+        }
+        if self.runtime.local_voice_events
+            && self.status.state == Running
+            && !reply.local()
+            && !reply.still
+            && reply.tool.is_some()
+            && self.pending.is_none()
+            && self
+                .turn
+                .as_mut()
+                .is_some_and(|turn| turn.tool_progress.record(&result, self.last.as_ref()))
+        {
+            // Не отправляем очередной платный запрос до паузы владельца сессии.
+            return;
         }
         if let (Some(command_id), Some(brain)) = (reply.tool, &mut self.dialogue)
             && brain.connected()
@@ -597,6 +653,12 @@ impl Owner {
                 FailureDetail::new(FailureStage::Brain, FailureKind::Rejected)
             }
         };
+        if self.runtime.local_voice_events
+            && let DialogueError::Model(model) = &error
+            && let Some(status) = model.http_status()
+        {
+            let _ = self.events.send(SessionEvent::ProviderError(status));
+        }
         if let Some(pending) = &mut self.pending {
             pending.withdraw(None);
             self.record_failure(detail);
@@ -690,6 +752,12 @@ impl Owner {
             BrainEvent::FrameReceipt { .. } => unreachable!(),
             BrainEvent::InputTranscript(text) => {
                 if self.permits(&origin) && self.context.objective.is_none() {
+                    if self.runtime.local_voice_events
+                        && !self.protected_input
+                        && !text.trim().is_empty()
+                    {
+                        let _ = self.events.send(SessionEvent::Transcript(text.clone()));
+                    }
                     self.context.set_objective(
                         self.turn_id,
                         text.chars()
@@ -1084,15 +1152,48 @@ impl Owner {
         }
         let duplex = self.models.capabilities.brain_audio_input;
         let events = self.events.clone();
+        let studio = self.runtime.local_voice_events;
+        let progress = studio.then(|| {
+            let sender = events.clone();
+            Arc::new(move |stage| {
+                use crate::models::speech::TranscriptionStage;
+                let phase = match stage {
+                    TranscriptionStage::Recognizing => VoiceProgress::Recognizing,
+                    TranscriptionStage::TimedOut => VoiceProgress::SpeechTimeout,
+                    TranscriptionStage::Empty => VoiceProgress::SpeechEmpty,
+                };
+                let _ = sender.send(SessionEvent::Voice(phase));
+            }) as crate::models::speech::TranscriptionProgress
+        });
+        let mut next_level = Instant::now();
         let pcm = audio
             .capture_16k()
             .inspect(move |chunk| {
+                if studio
+                    && let Ok(samples) = chunk
+                    && !samples.is_empty()
+                    && Instant::now() >= next_level
+                {
+                    let peak = samples
+                        .iter()
+                        .map(|s| s.unsigned_abs())
+                        .max()
+                        .unwrap_or_default();
+                    let value = (100.0 * (f32::from(peak) / 16384.0).sqrt()).min(100.0) as u8;
+                    let _ = events.send(SessionEvent::Voice(VoiceProgress::Level { value }));
+                    next_level = Instant::now() + Duration::from_millis(100);
+                }
                 if let Err(error) = chunk {
                     tracing::warn!(
                         target: "freedive::control::owner::dialogue",
                         "microphone_stopped"
                     );
-                    let _ = events.send(SessionEvent::Error(error.to_string()));
+                    let event = if studio {
+                        SessionEvent::Voice(VoiceProgress::InputFailed)
+                    } else {
+                        SessionEvent::Error(error.to_string())
+                    };
+                    let _ = events.send(event);
                 }
             })
             .take_while(|chunk| futures::future::ready(chunk.is_ok()))
@@ -1115,6 +1216,7 @@ impl Owner {
                     &self.config,
                     None,
                     (!duplex).then_some(audio),
+                    progress,
                 )
             }),
         });
@@ -1203,11 +1305,46 @@ impl Owner {
                     self.command_acted = false;
                     self.command_origin = Some(CommandOrigin::CommittedSpeech);
                     self.status.state = Running;
-                    self.prepare_brain(BrainInput::Text(text), None);
+                    self.prepare_command(BrainInput::Text(text), None, None);
                 }
                 return;
             }
         };
+        if self.runtime.local_voice_events
+            && let Some(Ok(SpeechEvent::Final(text))) = &event
+        {
+            let phrase = text
+                .trim()
+                .trim_end_matches(['.', '!', '?', '…'])
+                .to_lowercase();
+            let stop = matches!(
+                phrase.as_str(),
+                "стоп" | "остановись" | "экстренная остановка" | "stop"
+            );
+            if stop
+                || matches!(
+                    phrase.as_str(),
+                    "пауза"
+                        | "поставь на паузу"
+                        | "pause"
+                        | "отмени"
+                        | "отмена"
+                        | "отменить"
+                        | "cancel"
+                        | "取消"
+                )
+            {
+                if !self.protected_input {
+                    let _ = self.events.send(SessionEvent::Transcript(text.clone()));
+                }
+                if stop {
+                    let _ = self.interrupt(Terminated).await;
+                } else {
+                    let _ = self.pause_for(PauseCause::Operator).await;
+                }
+                return;
+            }
+        }
         if matches!(self.status.state, Running | Reviewing)
             && let Some(Ok(speech)) = &event
         {
@@ -1269,6 +1406,9 @@ impl Owner {
                 let command = addressed(&self.config, &text)
                     .unwrap_or_default()
                     .to_owned();
+                if self.runtime.local_voice_events && !self.protected_input && !command.is_empty() {
+                    let _ = self.events.send(SessionEvent::Transcript(command.clone()));
+                }
                 if RememberIntent::parse(&command).is_some() || dictation(&command).is_some() {
                     mic.check = None;
                     self.record_heard_prefix();
@@ -1344,6 +1484,11 @@ impl Owner {
                 BrainInput::Audio(onset)
             }
             Some(Ok(SpeechEvent::SpeechStarted)) => {
+                if self.runtime.local_voice_events {
+                    let _ = self
+                        .events
+                        .send(SessionEvent::Voice(VoiceProgress::Hearing));
+                }
                 self.partial(String::new());
                 self.speech.as_mut().unwrap().check = None;
                 if self.status.state == Running && !self.config.wake_enabled {
@@ -1362,6 +1507,13 @@ impl Owner {
             }
             None | Some(Err(_)) => {
                 self.partial(String::new());
+                if self.runtime.local_voice_events {
+                    let status = match &event {
+                        Some(Err(error)) => error.http_status(),
+                        _ => None,
+                    };
+                    let _ = self.events.send(SessionEvent::SpeechStopped(status));
+                }
                 if let Some(Err(_)) = event {
                     tracing::warn!(
                         target: "freedive::control::owner::dialogue",
@@ -1380,6 +1532,6 @@ impl Owner {
         self.command_acted = false;
         self.command_origin = None;
         self.status.state = Running;
-        self.prepare_brain(prompt, None);
+        self.prepare_command(prompt, None, None);
     }
 }

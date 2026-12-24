@@ -101,32 +101,34 @@ async fn horizontal_glides_ease_out_and_land_once_across_negative_coordinates_an
 
 #[tokio::test(start_paused = true)]
 async fn geometry_changes_and_cancellation_stop_glide_before_click() {
-    for stale in [false, true] {
-        let (d, id) = screen(vec![monitor(-300, 538)]).await;
-        let token = CancellationToken::new();
-        let mut events = d.events();
-        let mut action = d.apply(id, click(END, 1), token.clone());
-        assert!(poll!(&mut action).is_pending());
-        advance(Duration::from_millis(25)).await;
-        assert!(poll!(&mut action).is_pending());
-        assert!(matches!(
-            events.next().await.unwrap().unwrap().kind,
-            InputKind::Motion { .. }
-        ));
-        if stale {
-            d.set_monitors(vec![monitor(-300, 539)]).unwrap();
+    for pacing in [ActionPacing::Standard, ActionPacing::Fast] {
+        for stale in [false, true] {
+            let (d, id) = screen(vec![monitor(-300, 538)]).await;
+            let token = CancellationToken::new();
+            let mut events = d.events();
+            let mut action = d.apply_paced(id, click(END, 1), pacing, token.clone());
+            assert!(poll!(&mut action).is_pending());
+            advance(Duration::from_millis(25)).await;
+            assert!(poll!(&mut action).is_pending());
             assert!(matches!(
-                action.await,
-                Err(DesktopError::StaleObservation(_))
+                events.next().await.unwrap().unwrap().kind,
+                InputKind::Motion { .. }
             ));
-        } else {
-            token.cancel();
-            assert!(matches!(action.await, Err(DesktopError::Cancelled)));
+            if stale {
+                d.set_monitors(vec![monitor(-300, 539)]).unwrap();
+                assert!(matches!(
+                    action.await,
+                    Err(DesktopError::StaleObservation(_))
+                ));
+            } else {
+                token.cancel();
+                assert!(matches!(action.await, Err(DesktopError::Cancelled)));
+            }
+            while let Some(Some(event)) = events.next().now_or_never() {
+                assert!(stale && matches!(event.unwrap().kind, InputKind::Motion { .. }));
+            }
+            assert!(d.held_buttons().is_empty());
         }
-        while let Some(Some(event)) = events.next().now_or_never() {
-            assert!(stale && matches!(event.unwrap().kind, InputKind::Motion { .. }));
-        }
-        assert!(d.held_buttons().is_empty());
     }
 }
 
@@ -1704,6 +1706,10 @@ async fn paced_glide_hover_hold_and_single_dwell_for_double_click() {
         let landed = motion.last().unwrap().1;
         let travel = landed - receipt.started_at;
         assert!(travel > previous);
+        if pacing == ActionPacing::Fast {
+            assert!((2..=3).contains(&motion.len()));
+            assert!((20..=38).contains(&travel.as_millis()));
+        }
         previous = travel;
         if pacing == ActionPacing::Calm {
             assert!(motion[0].0 < motion[motion.len() / 2].0);

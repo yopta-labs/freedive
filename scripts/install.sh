@@ -33,8 +33,7 @@ stage=$(mktemp -d "$bin/.freedive.XXXXXXXX")
 trap 'rm -rf "$stage"' 0
 trap 'exit 1' HUP INT TERM
 
-# Only an absent release asset permits a source build. A transport error or
-# a missing checksum must never turn a failed verification into an install.
+# Переход к сборке допустим только при отсутствии архива.
 fetch() {
     url=${base%/}/$1
     if command -v curl >/dev/null 2>&1; then
@@ -82,10 +81,24 @@ else
     if [ "${FREEDIVE_NO_BUILD:-0}" = 1 ] || ! command -v cargo >/dev/null 2>&1; then
         fail "No prebuilt archive available for $arch-$platform at $version."
     fi
-    printf 'No %s available. Building FreeDive with Cargo.\n' "$asset" >&2
-    set -- install --locked --git "$repo" --root "$stage/build"
-    if [ "$version" != latest ]; then set -- "$@" --tag "$version"; fi
-    cargo "$@"
+    if [ "$version" = latest ]; then
+        if command -v curl >/dev/null 2>&1; then
+            location=$(curl -fsSI --proto '=https' -o /dev/null -w '%{redirect_url}' "$repo/releases/latest") ||
+                fail 'Could not resolve the latest release tag.'
+        else
+            wget -S --spider "$repo/releases/latest" 2>"$stage/tag-response" ||
+                fail 'Could not resolve the latest release tag.'
+            location=$(awk 'tolower($1) == "location:" { sub(/\r$/, "", $2); print $2; exit }' "$stage/tag-response")
+        fi
+        case "$location" in
+            "$repo"/releases/tag/*) version=${location#"$repo/releases/tag/"} ;;
+            *) fail 'Unexpected release redirect. Set FREEDIVE_VERSION to a release tag.' ;;
+        esac
+        printf '%s\n' "$version" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$' ||
+            fail 'Invalid release tag.'
+    fi
+    printf 'No %s available. Building FreeDive %s with Cargo.\n' "$asset" "$version" >&2
+    cargo install --locked --git "$repo" --tag "$version" --root "$stage/build"
     mv "$stage/build/bin/freedive" "$stage/freedive"
 fi
 

@@ -116,13 +116,15 @@ fn conflicting_server_is_neither_overwritten_nor_removed() {
     let file = dir.path().join("config.json");
     let exe = env::current_exe().unwrap();
     let wrapper = dir.path().join(exe.file_name().unwrap());
+    let similar = format!("{}{}", exe.display(), std::path::MAIN_SEPARATOR);
     for custom in [
         json!({"url": "https://example.invalid/mcp"}),
         json!({"command": wrapper, "args": ["mcp", "--resident"]}),
+        json!({"command": similar, "args": ["mcp", "--resident"]}),
         json!({"command": exe, "args": ["mcp"]}),
         json!({"command": "freedive", "args": ["mcp"]}),
         json!({"command": exe, "args": ["mcp", "--headless"]}),
-        json!({"command": exe, "args": ["mcp"], "env": {"CUSTOM": "1"}}),
+        json!({"command": exe, "args": ["mcp", "--resident"], "env": {"CUSTOM": "1"}}),
     ] {
         let raw = json!({"mcp_servers": {"freedive": custom}}).to_string();
         fs::write(&file, &raw).unwrap();

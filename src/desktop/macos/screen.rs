@@ -615,6 +615,9 @@ pub(super) fn preflight(driver: &MacDesktop, target: &TargetBinding) -> CheckRes
     else {
         return CheckResult::Unavailable;
     };
+    if !MacDesktop::allows_foreground(driver.controller_pid, identity.process_id) {
+        return CheckResult::Changed;
+    }
     let binding = driver.binding();
     let live = SurfaceEvidence {
         binding: binding.reference,

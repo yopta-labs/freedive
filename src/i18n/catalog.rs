@@ -3886,13 +3886,21 @@ pub fn lookup(locale: Locale, key: MsgKey) -> &'static str {
             "Externe Eingabe hat die Automatisierung laut Einstellung pausiert.",
         ],
         PauseMonitorLost => [
-            "Physical monitor failed; restore it before resuming.",
+            if cfg!(target_os = "macos") {
+                "Check Input Monitoring and restart the service."
+            } else {
+                "Physical monitor failed; restore it before resuming."
+            },
             "物理输入监听已中断，恢复后再继续。",
             "物理入力監視が中断されました。復帰後に再開してください。",
             "물리 입력 감시가 중단되었습니다. 복구 후 다시 시작하세요.",
             "Falló el monitor físico; restáuralo antes de reanudar.",
             "O monitor físico falhou; restaure-o antes de retomar.",
-            "Мониторинг ввода прерван. Восстановите его перед продолжением.",
+            if cfg!(target_os = "macos") {
+                "Проверьте «Мониторинг ввода» и перезапустите службу."
+            } else {
+                "Мониторинг ввода прерван. Восстановите его перед продолжением."
+            },
             "Eingabeüberwachung unterbrochen. Vor dem Fortsetzen wiederherstellen.",
         ],
         PauseNoProgress => [
@@ -8054,13 +8062,21 @@ pub fn lookup_ascii(locale: Locale, key: MsgKey) -> &'static str {
             "Externe Eingabe hat die Automatisierung laut Einstellung pausiert.",
         ],
         PauseMonitorLost => [
-            "Physical monitor failed; restore it before resuming.",
+            if cfg!(target_os = "macos") {
+                "Check Input Monitoring and restart the service."
+            } else {
+                "Physical monitor failed; restore it before resuming."
+            },
             "Wuli shuru jianting yi zhongduan, huifu hou zai jixu.",
             "Butsuri nyuuryoku kanshi ga chuudan saremashita. Fukki go ni saikai shite kudasai.",
             "Mulli ipryeok gamsiga jungdandoeeotseumnida. Bokgu hu dasi sijakhaseyo.",
             "Fallo el monitor fisico; restauralo antes de reanudar.",
             "O monitor fisico falhou; restaure-o antes de retomar.",
-            "Monitoring vvoda prervan. Vosstanovite ego pered prodolzheniem.",
+            if cfg!(target_os = "macos") {
+                "Proverte Monitoring vvoda i perezapustite sluzhbu."
+            } else {
+                "Monitoring vvoda prervan. Vosstanovite ego pered prodolzheniem."
+            },
             "Eingabeueberwachung unterbrochen. Vor dem Fortsetzen wiederherstellen.",
         ],
         PauseNoProgress => [

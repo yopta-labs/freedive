@@ -51,11 +51,16 @@ type MemoryReloadTask = (
     tokio::task::JoinHandle<Result<crate::config::MemorySnapshot, ControlError>>,
 );
 
+enum PreparedCommand {
+    Brain(BrainInput),
+    Instant { observation: u64, action: Action },
+}
+
 enum Completion {
     Prompt(
         ProposalOrigin,
         Option<Reply<()>>,
-        Result<BrainInput, ControlError>,
+        Result<PreparedCommand, ControlError>,
     ),
     Admitted(Destination, Update, Result<AdmissionDecision, ControlError>),
     Proposed(Destination, Result<ResolvedAction, ControlError>),
@@ -67,6 +72,7 @@ enum Completion {
         Result<ResultMsg, ControlError>,
     ),
     Observed(Reply<Observation>, Result<Observation, ControlError>),
+    Reconciled(Destination, ResultMsg, Result<(), ControlError>),
     Annotated(
         Destination,
         Result<Option<Arc<AnnotationLayer>>, ControlError>,
@@ -375,6 +381,14 @@ impl Owner {
 
     fn set_monitor(&mut self, state: MonitorState) {
         self.motion.clear();
+        if self.runtime.local_voice_events && state != self.monitor {
+            let change = match state {
+                MonitorState::Healthy => VoiceProgress::MonitorRestored,
+                MonitorState::AwaitingPhysicalInput => VoiceProgress::MonitorWaiting,
+                MonitorState::Failed => VoiceProgress::MonitorFailed,
+            };
+            let _ = self.events.send(SessionEvent::Voice(change));
+        }
         self.monitor = state;
     }
 
@@ -407,6 +421,17 @@ impl Owner {
         self.overlay.set_motion_trail(self.config.motion_trail);
         let mut state = self.status.state;
         loop {
+            if self.status.state == Running
+                && self
+                    .turn
+                    .as_ref()
+                    .is_some_and(|turn| turn.tool_progress.stalled())
+            {
+                self.status.pause_cause = Some(PauseCause::NoProgress);
+                self.pause_with_error("Paused after repeated tool refusals or screen cycles")
+                    .await;
+                continue;
+            }
             // Arm before testing idle so the last read cannot fall between
             // the idle check and registration of the receiver wakeup.
             let feedback_wakeup = self.dialogue.as_ref().and_then(Dialogue::feedback_wakeup);
@@ -466,9 +491,7 @@ impl Owner {
                     }
                     failure => {
                         self.set_monitor(MonitorState::Failed);
-                        let caps = self.desktop.capabilities();
-                        if caps.capture && !caps.input_injection {
-                            // The optional monitor cannot revoke read-only observation.
+                        if self.optional_monitor() {
                             continue;
                         }
                         self.status.pause_cause = Some(PauseCause::MonitorLost);
@@ -1114,6 +1137,15 @@ impl Owner {
                     }
                     return;
                 }
+                let result = match result {
+                    Ok(PreparedCommand::Instant { observation, action }) if self.last.as_ref().is_some_and(|o| o.observation_id == observation) => {
+                        self.submit_instant(Update::Ready(action), reply).await;
+                        return;
+                    }
+                    Ok(PreparedCommand::Instant { .. }) => Err(DesktopError::Cancelled.into()),
+                    Ok(PreparedCommand::Brain(input)) => Ok(input),
+                    Err(error) => Err(error),
+                };
                 if let Ok(BrainInput::Text(text)) = &result {
                     let caps = self.desktop.capabilities();
                     let active = self.last.as_ref().and_then(|o| o.active_window.as_ref());
@@ -1305,6 +1337,18 @@ impl Owner {
             Completion::Observed(reply, result) => {
                 let _ = reply.send(result);
             }
+            Completion::Reconciled(reply, receipt, captured) => {
+                if !self.permits(&reply.origin) {
+                    return;
+                }
+                if let Err(error) = captured {
+                    self.pause_failure(&error, FailureDetail::from_control(&error)).await;
+                } else if self.reconcile_after.is_some() {
+                    self.pause_with_error("No fresh observation after desktop input").await;
+                } else {
+                    self.respond(reply, Ok(receipt));
+                }
+            }
             Completion::Annotated(reply, result, receipt) => {
                 let result = result.map(|annotations| {
                     self.annotations = annotations;
@@ -1387,6 +1431,7 @@ impl Owner {
             decider: self.models.decider.clone(),
             decider_calls_saved: 0,
             continuous: self.models.capabilities.continuous_motor,
+            repaint_delay: Duration::ZERO,
             marker: None,
             location: None,
             desktop: self.desktop.clone(),
@@ -1667,6 +1712,31 @@ impl Owner {
         self.admit(update, reply);
     }
 
+    fn needs_tool_refresh(&self, reply: &Destination, result: &ResultMsg) -> bool {
+        self.status.state == Running
+            && self.last.is_some()
+            && (self.runtime.local_voice_events || !self.runtime.tool_repaint_delay.is_zero())
+            && !reply.local()
+            && !reply.still
+            && reply.tool.is_some()
+            && !self.models.capabilities.brain_video
+            && self.pending.is_none()
+            && self.job.is_none()
+            && self.reconcile_after.is_some()
+            && self.holding.is_none()
+            && self.held.clear()
+            && self.binding.kind == SurfaceKind::Native
+            && self.desktop.binding() == self.binding
+            && matches!(
+                result,
+                ResultMsg::Verified(Evidence {
+                    verdict: Verdict::Uncertain { .. },
+                    ..
+                }) | ResultMsg::AppliedUnverified { .. }
+                    | ResultMsg::Block(BlockOutcome::Aborted { .. })
+            )
+    }
+
     fn finish_step(
         &mut self,
         reply: Destination,
@@ -1719,6 +1789,19 @@ impl Owner {
         }
         if let Some(approval) = approval {
             self.finish_review(approval, Some(reply), result);
+        } else if result
+            .as_ref()
+            .is_ok_and(|msg| self.needs_tool_refresh(&reply, msg))
+            && let Ok(receipt) = result
+        {
+            // Сохраняем исходную оценку. Следующую цель модель выбирает по кадру после завершения ввода.
+            self.record_outcome(CommandOutcome::AppliedUnverified);
+            self.active_command = reply.active_tool();
+            let mut work = self.work();
+            self.job = Some(Box::pin(async move {
+                let captured = work.capture(work.capture_request.clone()).await.map(|_| ());
+                (work, Completion::Reconciled(reply, receipt, captured))
+            }));
         } else {
             self.respond(reply, result);
         }
@@ -1805,6 +1888,11 @@ impl Owner {
             self.finish_step(reply, approval, Err(error));
             return;
         }
+        if self.runtime.local_voice_events
+            && let Some(progress) = VoiceProgress::action(&update)
+        {
+            let _ = self.events.send(SessionEvent::Voice(progress));
+        }
         let entering = self.status.state != Running;
         self.status.state = Running;
         if effect(&update) == Effect::StillExport {
@@ -1860,6 +1948,16 @@ impl Owner {
         }
         let mut work = self.work_for(&reply);
         let instant = self.instant_turn;
+        if acts
+            && !instant
+            && !reply.local()
+            && reply.tool.is_some()
+            && self.binding.kind == SurfaceKind::Native
+            && !self.models.capabilities.brain_video
+            && !matches!(update, Update::Ready(Action::Move { .. }))
+        {
+            work.repaint_delay = self.runtime.tool_repaint_delay;
+        }
         // The next review capture can also measure a local key/text action.
         // Always refresh immediately when this input could trigger the halt.
         work.post_action = reply.options.post_action;

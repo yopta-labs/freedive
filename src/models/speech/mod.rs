@@ -158,8 +158,18 @@ fn loopback(url: &url::Url) -> bool {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum TranscriptionStage {
+    Recognizing,
+    TimedOut,
+    Empty,
+}
+
+pub(crate) type TranscriptionProgress = Arc<dyn Fn(TranscriptionStage) + Send + Sync>;
+
 pub(super) struct CapturePolicy {
     echo: Option<Arc<dyn crate::audio::AudioBackend>>,
+    progress: Option<TranscriptionProgress>,
     eot: Option<eot::Sidecar>,
     hints: Option<watch::Sender<keyword::Gate>>,
     gate: Option<watch::Receiver<keyword::Gate>>,
@@ -193,7 +203,7 @@ pub fn open_with_turncheck(
     config: &crate::control::ControlConfig,
     check: Option<TurnCheck>,
 ) -> Output<SpeechEvent> {
-    open_microphone(speech, ctx, pcm, config, check, None)
+    open_microphone(speech, ctx, pcm, config, check, None, None)
 }
 
 pub(crate) fn open_microphone(
@@ -203,6 +213,7 @@ pub(crate) fn open_microphone(
     config: &crate::control::ControlConfig,
     check: Option<TurnCheck>,
     echo: Option<Arc<dyn crate::audio::AudioBackend>>,
+    progress: Option<TranscriptionProgress>,
 ) -> Output<SpeechEvent> {
     let (hints, gate) = config
         .companion
@@ -217,6 +228,7 @@ pub(crate) fn open_microphone(
     let samples = |ms: u64| (ms as usize).saturating_mul(16);
     let policy = CapturePolicy {
         echo,
+        progress,
         early: samples(config.early_asr_ms),
         silence: samples(config.min_silence_ms),
         minimum: samples(config.min_speech_ms),

@@ -9,7 +9,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 env:
   CARGO_PROFILE_DEV_DEBUG: "0"
@@ -26,7 +26,7 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup default stable && rustup component add rustfmt clippy
-      - run: cargo fmt --all --check && sh -n scripts/install.sh && sh -n scripts/package-macos.sh
+      - run: cargo fmt --all --check && sh -n scripts/install.sh && sh -n scripts/package-macos.sh && sh -n scripts/test-macos-launcher.sh && sh -n scripts/test-freehand.sh
       - name: Virtual display and audio tools
         run: |
           sudo apt-get update
@@ -56,5 +56,65 @@ jobs:
       - run: cargo test --locked
       - if: runner.os == 'macOS'
         run: |
+          ./scripts/test-macos-launcher.sh
           cargo build --release --locked
           ./scripts/package-macos.sh
+  cli:
+    if: github.event_name == 'workflow_dispatch'
+    name: CLI / ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      RELEASE_TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup default stable
+      - if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(rustc -vV | sed -n 's/^host: //p')" = "$RELEASE_TARGET"
+          features=()
+          if [[ "$RUNNER_OS" == Linux ]]; then features=(--features wayland); fi
+          cargo build --release --locked --bin freedive "${features[@]}"
+          version=$(awk -F '"' '/^version *=/ {print $2;exit}' Cargo.toml)
+          test "$(target/release/freedive --version)" = "freedive $version"
+          mkdir dist
+          COPYFILE_DISABLE=1 tar -czf "dist/freedive-$RELEASE_TARGET.tar.gz" LICENSE-MIT LICENSE-APACHE NOTICE THIRD_PARTY_LICENSES -C target/release freedive
+          mkdir unpacked
+          tar -xzf "dist/freedive-$RELEASE_TARGET.tar.gz" -C unpacked
+          unpacked/freedive latency --samples 2 --json
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if ((rustc -vV) -notcontains "host: $env:RELEASE_TARGET") { throw 'Unexpected target' }
+          cargo build --release --locked --bin freedive
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $version = ((Select-String -Path Cargo.toml -Pattern '^version *=' | Select-Object -First 1).Line -split '"')[1]
+          if ((& .\target\release\freedive.exe --version) -ne "freedive $version") { throw 'Unexpected version' }
+          New-Item -ItemType Directory dist | Out-Null
+          $archive = "dist/freedive-$env:RELEASE_TARGET.zip"
+          Compress-Archive -LiteralPath 'LICENSE-MIT','LICENSE-APACHE','NOTICE','THIRD_PARTY_LICENSES','target/release/freedive.exe' -DestinationPath $archive
+          Expand-Archive -LiteralPath $archive -DestinationPath unpacked
+          .\unpacked\freedive.exe latency --samples 2 --json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cli-${{ matrix.target }}
+          path: dist/freedive-*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

@@ -63,6 +63,7 @@ pub(super) struct Work {
     pub decider: Arc<dyn Decider>,
     pub decider_calls_saved: u64,
     pub continuous: bool,
+    pub repaint_delay: Duration,
     pub marker: Option<OverlayShape>,
     pub location: Option<Location>,
     pub overlay: Arc<dyn Overlay>,
@@ -317,6 +318,17 @@ impl Work {
     // A failed refresh after an input cannot leave its original frame current.
     pub async fn after(&mut self, receipt: Receipt) -> Result<Observation, ResultMsg> {
         self.last = None;
+        if !self.repaint_delay.is_zero() {
+            // Очередь событий ОС принимает ввод раньше, чем приложение успевает нарисовать новый кадр.
+            let ready = receipt.completed_at + self.repaint_delay;
+            if ready > Instant::now() {
+                tokio::select! {
+                    biased;
+                    _ = self.ctx.cancellation_token.cancelled() => {},
+                    _ = tokio::time::sleep_until(ready.min(self.ctx.deadline)) => {},
+                }
+            }
+        }
         self.capture(self.capture_request.clone())
             .await
             .map_err(|err| ResultMsg::AppliedUnverified {
@@ -878,13 +890,15 @@ impl Work {
                 }
             }
         }
-        let mut before = if instant && matches!(update, Update::Ready(Action::Key { .. })) {
+        let mut before = if instant && let Update::Ready(Action::Key { chord }) = &update {
             let fresh = if pin.is_some() {
                 self.before().await?
             } else {
                 self.capture(self.capture_request.clone()).await?
             };
-            if !instant::is_browser(fresh.active_window.as_ref()) {
+            if instant::requires_browser(chord)
+                && !instant::is_browser(fresh.active_window.as_ref())
+            {
                 return Ok(ResultMsg::Failed(
                     "Focused window is no longer a browser".into(),
                 ));

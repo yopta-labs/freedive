@@ -385,43 +385,80 @@ fn tap(conn: &RustConnection, code: u8, delta: i16) -> XResult<()> {
     Ok(send(conn, code, false)?)
 }
 
-// X11 sends a keycode, not the keysym. Clients may decode several queued
-// KeyPress events together. Keep each distinct temporary symbol on a separate
-// vacant keycode until the batch has been consumed.
+type Stroke = (u8, bool, i16);
+
+#[derive(Default)]
+struct TextBatch {
+    strokes: Vec<Stroke>,
+    temporary: Vec<(u32, u8)>,
+}
+
+impl TextBatch {
+    fn plan(
+        text: &mut std::iter::Peekable<std::str::Chars<'_>>,
+        available: &[u8],
+        lookup: impl Fn(char) -> Option<Stroke>,
+    ) -> XResult<Self> {
+        let mut batch = Self::default();
+        while let Some(&ch) = text.peek() {
+            let stroke = if let Some(stroke) = lookup(ch) {
+                stroke
+            } else {
+                let sym = char_symbol(ch);
+                let code = if let Some((_, code)) = batch.temporary.iter().find(|(s, _)| *s == sym)
+                {
+                    *code
+                } else if let Some(&code) = available.get(batch.temporary.len()) {
+                    batch.temporary.push((sym, code));
+                    code
+                } else if batch.strokes.is_empty() {
+                    return Err("X11 NoSymbol".into());
+                } else {
+                    break;
+                };
+                (code, false, 0)
+            };
+            batch.strokes.push(stroke);
+            text.next();
+        }
+        Ok(batch)
+    }
+}
+
 struct TemporaryKeys<'a> {
     conn: &'a RustConnection,
-    available: Vec<u8>,
     active: Vec<(u32, u8)>,
     width: u8,
 }
 
 impl TemporaryKeys<'_> {
-    async fn bind(&mut self, sym: u32) -> XResult<u8> {
-        if let Some((_, code)) = self.active.iter().find(|(s, _)| *s == sym) {
-            return Ok(*code);
+    async fn install(&mut self, bindings: &[(u32, u8)]) -> XResult<()> {
+        if bindings.is_empty() {
+            return Ok(());
         }
-        if self.active.len() == self.available.len() {
-            self.finish_batch().await?;
+        let current = Map::read(self.conn)?;
+        for &(sym, code) in bindings {
+            if !current
+                .entries()
+                .any(|(c, row)| c == code && row.iter().all(|&v| v == 0))
+            {
+                return Err("X11 keyboard mapping changed".into());
+            }
+            let mut row = vec![0; usize::from(self.width)];
+            row[0] = sym;
+            self.conn
+                .change_keyboard_mapping(1, code, self.width, &row)?
+                .check()?;
+            self.active.push((sym, code));
         }
-        let code = *self
-            .available
-            .get(self.active.len())
-            .ok_or("X11 NoSymbol")?;
-        let mut row = vec![0; usize::from(self.width)];
-        row[0] = sym;
-        self.conn
-            .change_keyboard_mapping(1, code, self.width, &row)?
-            .check()?;
-        self.active.push((sym, code));
-        Ok(code)
+        // Chromium обновляет раскладку после MappingNotify асинхронно.
+        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+        Ok(())
     }
 
     async fn finish_batch(&mut self) -> XResult<()> {
         if !self.active.is_empty() {
-            // XTest acknowledges server delivery before the receiving client
-            // handles MappingNotify and repaints CJK/emoji text. Allow enough
-            // time for busy X11 clients once per batch. No blocking sleep on
-            // the Tokio worker.
+            // Коды должны оставаться действительными до разбора последнего KeyPress клиентом.
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             self.restore()?;
         }
@@ -460,15 +497,16 @@ impl Drop for TemporaryKeys<'_> {
 }
 
 pub(super) async fn type_text(conn: &RustConnection, root: Window, text: &str) -> XResult<()> {
+    let focus = conn.get_input_focus()?.reply()?.focus;
     let map = Map::read(conn)?;
+    let available: Vec<_> = map
+        .entries()
+        .rev()
+        .filter(|(_, row)| row.iter().all(|&v| v == 0))
+        .map(|(code, _)| code)
+        .collect();
     let mut temporary = TemporaryKeys {
         conn,
-        available: map
-            .entries()
-            .rev()
-            .filter(|(_, row)| row.iter().all(|&v| v == 0))
-            .map(|(code, _)| code)
-            .collect(),
         active: Vec::new(),
         width: map.reply.keysyms_per_keycode,
     };
@@ -488,37 +526,43 @@ pub(super) async fn type_text(conn: &RustConnection, root: Window, text: &str) -
             .contains(KeyButMask::LOCK);
         (None, 0, caps)
     };
-    let mut previous = None;
-    for ch in text.chars() {
-        let stroke = match &keys {
+    let lookup = |ch| {
+        let (code, shift, delta) = match &keys {
             Some(keys) => lookup_group(keys, map.first, active, ch),
             None => map
                 .lookup(char_symbol(ch))
                 .map(|(code, shift)| (code, shift, 0)),
-        };
-        let (code, shift, delta) = match stroke {
-            Some((code, shift, delta)) => (code, shift ^ (ch.is_alphabetic() && caps), delta),
-            None => (temporary.bind(char_symbol(ch)).await?, false, 0),
-        };
-        // X clients can coalesce adjacent release/press pairs as autorepeat.
-        // Wait before pressing Shift so cancellation cannot strand a modifier.
-        let gap = repeat_gap_ms(previous, code);
-        if gap != 0 {
-            tokio::time::sleep(std::time::Duration::from_millis(gap)).await;
+        }?;
+        Some((code, shift ^ (ch.is_alphabetic() && caps), delta))
+    };
+    let mut previous = None;
+    let mut chars = text.chars().peekable();
+    while chars.peek().is_some() {
+        let batch = TextBatch::plan(&mut chars, &available, lookup)?;
+        temporary.install(&batch.temporary).await?;
+        for (code, shift, delta) in batch.strokes {
+            let gap = repeat_gap_ms(previous, code);
+            if gap != 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(gap)).await;
+            }
+            if conn.get_input_focus()?.reply()?.focus != focus {
+                return Err("X11 input focus changed during text entry".into());
+            }
+            previous = Some(code);
+            if shift {
+                let (modifier, _) = map.lookup(SHIFT).ok_or("XK_Shift_L")?;
+                send(conn, modifier, true)?;
+                let result = tap(conn, code, delta);
+                send(conn, modifier, false)?;
+                result?;
+            } else {
+                tap(conn, code, delta)?;
+            }
+            tokio::task::yield_now().await;
         }
-        previous = Some(code);
-        if shift {
-            let (modifier, _) = map.lookup(SHIFT).ok_or("XK_Shift_L")?;
-            send(conn, modifier, true)?;
-            let result = tap(conn, code, delta);
-            send(conn, modifier, false)?;
-            result?;
-        } else {
-            tap(conn, code, delta)?;
-        }
-        tokio::task::yield_now().await;
+        temporary.finish_batch().await?;
     }
-    temporary.finish_batch().await
+    Ok(())
 }
 
 /// Resolve the key right when the editor receives it, including remapped
@@ -554,6 +598,45 @@ fn editor_level(row: &[u32], state: KeyButMask) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prepares_distinct_unicode_keys_before_emitting_the_first_stroke() {
+        let mut text = "Маяк!я".chars().peekable();
+        let lookup = |ch| (ch == '!').then_some((10, true, 0));
+        let batch = TextBatch::plan(&mut text, &[248, 230, 222, 219], lookup).unwrap();
+        assert_eq!(
+            batch.temporary,
+            "Маяк"
+                .chars()
+                .map(char_symbol)
+                .zip([248, 230, 222, 219])
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            batch.strokes,
+            [
+                (248, false, 0),
+                (230, false, 0),
+                (222, false, 0),
+                (219, false, 0),
+                (10, true, 0),
+                (222, false, 0),
+            ]
+        );
+        assert_eq!(text.next(), None);
+    }
+
+    #[test]
+    fn exhausted_spare_codes_split_without_skipping_or_duplicating_a_letter() {
+        let mut text = "Дом".chars().peekable();
+        let first = TextBatch::plan(&mut text, &[248, 230], |_| None).unwrap();
+        assert_eq!(first.strokes.len(), 2);
+        assert_eq!(text.peek(), Some(&'м'));
+        assert!(TextBatch::plan(&mut text, &[], |_| None).is_err());
+        let last = TextBatch::plan(&mut text, &[248, 230], |_| None).unwrap();
+        assert_eq!(last.temporary, [(char_symbol('м'), 248)]);
+        assert_eq!(text.next(), None);
+    }
 
     fn layout(first: u8) -> Result<Layout, DesktopError> {
         Ok(Layout::Core(Map {

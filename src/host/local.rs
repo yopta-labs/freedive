@@ -94,8 +94,15 @@ impl LocalHost {
     ) -> Result<(ObserveResult, ObserveToken, (u32, u32)), HostError> {
         let encodes = self.jpeg_encodes.clone();
         tokio::task::spawn_blocking(move || {
-            let cropped =
-                roi.map(|r| super::observation::crop(&obs.frame, obs.bounds, r, request.max_size));
+            let downsample = request
+                .max_size
+                .is_some_and(|(w, h)| obs.frame.width() > w || obs.frame.height() > h);
+            let packed = obs.frame.as_raw().len()
+                == obs.frame.width() as usize * obs.frame.height() as usize * 4;
+            // Keep the explicit ROI in the token even when the source already is the requested view.
+            let cropped = roi
+                .filter(|r| *r != obs.bounds || downsample || !packed)
+                .map(|r| super::observation::crop(&obs.frame, obs.bounds, r, request.max_size));
             let pixels = cropped.as_ref().unwrap_or(&obs.frame);
             let raster = pixels.dimensions();
             let token = ObserveToken::from_frame(&obs, request, roi, pixels);
@@ -406,6 +413,57 @@ mod tests {
     use super::*;
     use crate::desktop::CoordinateSpace;
     use crate::host::{AnnotationRequest, RequestId, RequestState};
+
+    #[tokio::test]
+    async fn full_roi_preserves_exact_jpeg_and_comparison_identity() {
+        let (host, _) = test_host().await;
+        let mut obs = Observation {
+            observation_id: 8,
+            captured_at: tokio::time::Instant::now(),
+            bounds: Rect {
+                x: -91,
+                y: 5,
+                width: 260,
+                height: 146,
+            },
+            frame: Arc::new(image::RgbaImage::from_fn(130, 73, |x, y| {
+                image::Rgba([x as u8, y as u8, (x + y) as u8, (x ^ y) as u8])
+            })),
+            monitors: Vec::new(),
+            active_window: None,
+            pointer: None,
+        };
+        let request = CaptureRequest {
+            monitor_id: Some("main".into()),
+            max_size: Some((130, 100)),
+        };
+        let roi = Some(obs.bounds);
+        let expected = image::imageops::crop_imm(obs.frame.as_ref(), 0, 0, 130, 73).to_image();
+        let key = ObserveToken::from_frame(&obs, request.clone(), roi, &expected);
+        let mut jpeg = Vec::new();
+        JpegEncoder::new(&mut jpeg).encode_image(&expected).unwrap();
+        let (result, token, raster) = host
+            .render(obs.clone(), request.clone(), roi, None)
+            .await
+            .unwrap();
+        let ObserveResult::Full(mut image) = result else {
+            panic!()
+        };
+        assert_eq!(token, key);
+        assert_eq!(image.take_observe_token(), Some(key));
+        assert_eq!(image.image, jpeg);
+        assert_eq!(raster, (130, 73));
+        obs.observation_id += 1;
+        let (result, _, _) = host.render(obs, request, roi, Some(token)).await.unwrap();
+        assert!(matches!(
+            result,
+            ObserveResult::Unchanged {
+                observation_id: 9,
+                ..
+            }
+        ));
+        assert_eq!(host.jpeg_encodes(), 1);
+    }
 
     #[tokio::test]
     async fn crop_reuses_owner_raster_and_annotation_is_scoped_without_a_grant() {

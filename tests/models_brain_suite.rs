@@ -3305,6 +3305,31 @@ async fn only_the_requested_success_kind_can_finish_a_single_action() {
 }
 
 #[tokio::test]
+async fn priority_service_is_only_requested_with_explicit_opt_in() {
+    for priority in [false, true] {
+        let listener = bind().await;
+        let mut p = profile(&listener, "openai-compat");
+        p.model = Some("openai/gpt-6.1-terra".into());
+        p.service_tier = priority.then_some(freedive::config::ServiceTier::Priority);
+        let model = brain::build(&p, None).unwrap();
+        let server = tokio::spawn(async move {
+            let req = Request::read(&listener).await;
+            let body = req.json();
+            assert_eq!(
+                body.get("service_tier").and_then(Value::as_str),
+                priority.then_some("priority")
+            );
+            req.chat(&[json!({"content":"ok"})], "stop").await;
+        });
+        assert_eq!(
+            run(&*model, vec![BrainInput::Text("hi".into())]).await,
+            [BrainEvent::TextDelta("ok".into()), BrainEvent::Finished]
+        );
+        server.await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn compatible_effort_and_heartbeat_before_usage_and_null_delta_message() {
     for adapter in ["openai-compat", "cerebras"] {
         for effort in [Some("none"), Some(" low "), None, Some("  ")] {
@@ -4379,6 +4404,134 @@ async fn chat_keeps_reported_usage_when_a_stream_is_dropped_cancelled_or_times_o
         let usage = model.usage();
         assert_eq!((usage.input_tokens, usage.output_tokens), (7, 3), "{end}");
     }
+}
+
+#[tokio::test]
+async fn chat_rate_limit_after_work_never_resends_the_frame() {
+    let usage = json!({"prompt_tokens":12,"completion_tokens":5});
+    let limited = json!({"code":429,"message":"private"});
+    let call = chat_tool("action", "inspect", "{");
+    for (name, records, expected) in [
+        (
+            "same event",
+            vec![json!({"error":limited,"usage":usage})],
+            (12, 5),
+        ),
+        (
+            "previous event",
+            vec![
+                json!({"choices":[],"usage":usage}),
+                json!({"error":limited}),
+            ],
+            (12, 5),
+        ),
+        (
+            "last cumulative usage",
+            vec![
+                json!({"choices":[],"usage":{"prompt_tokens":2}}),
+                json!({"choices":[{"error":limited}],"usage":usage}),
+            ],
+            (12, 5),
+        ),
+        (
+            "partial call",
+            vec![
+                json!({"choices":[{"delta":call}]}),
+                json!({"error":limited}),
+            ],
+            (0, 0),
+        ),
+        (
+            "same delta",
+            vec![json!({"choices":[{"delta":call,"error":limited}]})],
+            (0, 0),
+        ),
+        (
+            "reasoning",
+            vec![
+                json!({"choices":[{"delta":{"reasoning_content":"private"}}]}),
+                json!({"error":limited}),
+            ],
+            (0, 0),
+        ),
+    ] {
+        let listener = bind().await;
+        let model = brain::build(&profile(&listener, "openai-compat"), None).unwrap();
+        let server = async {
+            let request = Request::read(&listener).await;
+            let body = records
+                .iter()
+                .map(|event| format!("data: {event}\n\n"))
+                .collect::<String>();
+            request.respond("text/event-stream", &body).await;
+        };
+        let input = stream::iter([frame(1, 16, 8), BrainInput::Text("go".into())]).boxed();
+        let mut events = model.open(context(), input);
+        let ((), result) = tokio::join!(server, events.try_next());
+        let totals = model.usage();
+        assert_eq!((totals.images_sent, totals.retries), (1, 0), "{name}");
+        assert_eq!(
+            (totals.input_tokens, totals.output_tokens),
+            expected,
+            "{name}"
+        );
+        assert!(
+            matches!(&result, Err(ModelError::Protocol(message)) if message == "Provider reported an error (429)"),
+            "{name} {result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn http_rate_limit_with_usage_charges_the_request_once() {
+    let listener = bind().await;
+    let model = brain::build(&profile(&listener, "openai-compat"), None).unwrap();
+    let server = async {
+        Request::read(&listener).await.respond_with_status(
+            "429 Too Many Requests",
+            "application/json",
+            r#"{"error":{"code":429,"message":"private"},"usage":{"prompt_tokens":12,"completion_tokens":5}}"#,
+        ).await;
+    };
+    let input = stream::iter([frame(1, 16, 8), BrainInput::Text("go".into())]).boxed();
+    let client = model.open(context(), input).try_collect::<Vec<_>>();
+    let ((), result) = tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::join!(server, client)
+    })
+    .await
+    .unwrap();
+    assert!(matches!(result, Err(ModelError::Transport(s)) if s == "HTTP 429 (429)"));
+    let totals = model.usage();
+    assert_eq!((totals.images_sent, totals.retries), (1, 0));
+    assert_eq!((totals.input_tokens, totals.output_tokens), (12, 5));
+}
+
+#[tokio::test]
+async fn chat_rate_limit_before_work_retries_the_original_request() {
+    let listener = bind().await;
+    let model = brain::build(&profile(&listener, "openai-compat"), None).unwrap();
+    let server = async {
+        let first = Request::read(&listener).await;
+        let body = first.json();
+        first.respond("text/event-stream", concat!(
+            ": heartbeat\n\n",
+            "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"\"}}]}\n\n",
+            "data: {\"error\":{\"code\":429}}\n\n",
+        )).await;
+        let retry = Request::read(&listener).await;
+        assert_eq!(retry.json(), body);
+        retry.chat(&[json!({"content":"ok"})], "stop").await;
+    };
+    let input = stream::iter([frame(1, 16, 8), BrainInput::Text("go".into())]).boxed();
+    let client = model.open(context(), input).try_collect::<Vec<_>>();
+    let ((), result) = tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::join!(server, client)
+    })
+    .await
+    .unwrap();
+    assert!(matches!(result.unwrap().as_slice(), [BrainEvent::TextDelta(s), ..] if s == "ok"));
+    let totals = model.usage();
+    assert_eq!((totals.images_sent, totals.retries), (2, 1));
 }
 
 #[tokio::test]

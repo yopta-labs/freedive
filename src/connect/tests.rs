@@ -3,6 +3,57 @@ use serde_json::{Value, json};
 use std::{env, fs, io};
 
 #[test]
+fn freehand_rejects_stale_edits_and_keeps_the_newer_profile() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.json");
+    let exe = env::current_exe().unwrap();
+    let command = exe.to_str().unwrap();
+    let current = r#"{"model":"new","mcp_servers":{"other":{"command":"custom"}}}"#;
+    let old = r#"{"model":"old"}"#;
+    let host = HostKind::Freehand;
+    let connected = super::descriptor::edit(host, Some(old), Some(command))
+        .unwrap()
+        .unwrap();
+    for (snapshot, edit) in [
+        (None, Some(command)),
+        (Some(old), Some(command)),
+        (Some(connected.as_str()), None),
+    ] {
+        let stale = super::descriptor::edit(host, snapshot, edit)
+            .unwrap()
+            .unwrap();
+        fs::write(&path, current).unwrap();
+        assert!(!super::save_config(host, &path, snapshot, &stale).unwrap());
+        assert_eq!(fs::read_to_string(&path).unwrap(), current);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+    assert_eq!(connect(host, &exe, Some(&path)).unwrap(), Added);
+    assert_eq!(disconnect(host, Some(&path)).unwrap(), Removed);
+    let saved: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(saved, serde_json::from_str::<Value>(current).unwrap());
+}
+
+#[cfg(unix)]
+#[test]
+fn freehand_does_not_replace_a_profile_held_by_another_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.json");
+    let host = HostKind::Freehand;
+    let exe = env::current_exe().unwrap();
+    assert_eq!(connect(host, &exe, Some(&path)).unwrap(), Added);
+    let raw = fs::read(&path).unwrap();
+    let writer = fs::File::open(&path).unwrap();
+    writer.try_lock().unwrap();
+    assert_eq!(connect(host, &exe, Some(&path)).unwrap(), AlreadyConnected);
+    let err = disconnect(host, Some(&path)).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
+    assert_eq!(fs::read(&path).unwrap(), raw);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    drop(writer);
+    assert_eq!(disconnect(host, Some(&path)).unwrap(), Removed);
+}
+
+#[test]
 fn json_edits_replace_atomically_and_preserve_bom_mode_and_other_settings() {
     #[cfg(unix)]
     use std::os::unix::fs::{MetadataExt, PermissionsExt};

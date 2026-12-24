@@ -540,15 +540,30 @@ async fn capture_only_monitor_eof_preserves_observation_without_authorizing_inpu
 
 #[tokio::test]
 async fn monitor_eof_needs_reconnection_physical_proof_then_resume() {
+    assert_studio_monitor_recovery(ExecutionMode::Standard, true).await;
+}
+
+#[tokio::test]
+async fn studio_capture_only_monitor_eof_still_requires_explicit_resume() {
+    for mode in [ExecutionMode::Guide, ExecutionMode::DryRun] {
+        assert_studio_monitor_recovery(mode, false).await;
+    }
+}
+
+async fn assert_studio_monitor_recovery(execution_mode: ExecutionMode, input_injection: bool) {
     let io = Arc::new(Harness::default());
     let desktop = FakeDesktop::new();
     let backend = Arc::new(Monitored {
-        caps: desktop.capabilities(),
+        caps: Capabilities {
+            input_injection,
+            ..desktop.capabilities()
+        },
         desktop: desktop.clone(),
         eof: true.into(),
     });
-    let owner = start_control(
+    let owner = ControlHandle::start_with_runtime(
         ControlConfig {
+            execution_mode,
             interrupt_on_external_input: true,
             conversational_pointing: true,
             ..config()
@@ -557,13 +572,32 @@ async fn monitor_eof_needs_reconnection_physical_proof_then_resume() {
         io.clone(),
         None,
         models(&io),
+        ControlRuntime {
+            local_voice_events: true,
+            ..Default::default()
+        },
     )
     .await
     .unwrap();
-    let paused = wait_for(SessionState::Paused, &owner).await;
+    let mut paused = wait_for(SessionState::Paused, &owner).await;
     assert_eq!(paused.pause_cause, Some(PauseCause::MonitorLost));
+    if !input_injection {
+        owner.pause().await.unwrap();
+        owner
+            .reset_session(SessionResetReason::UserRequested)
+            .await
+            .unwrap();
+        paused = owner.status().await.unwrap();
+        assert_eq!(paused.state, SessionState::Paused);
+        assert_eq!(paused.pause_cause, Some(PauseCause::MonitorLost));
+    }
     assert!(owner.resume().await.is_err());
+    let mut notifications = owner.events().await.unwrap();
     owner.reconnect_monitor().await.unwrap();
+    assert!(matches!(
+        notifications.recv().await.unwrap(),
+        SessionEvent::Voice(VoiceProgress::MonitorWaiting)
+    ));
     let motion = InputKind::Motion { dx: 1., dy: 0. };
     desktop.inject_synthetic(motion.clone());
     assert!(owner.resume().await.is_err());
@@ -578,12 +612,16 @@ async fn monitor_eof_needs_reconnection_physical_proof_then_resume() {
     );
     assert!(owner.resume().await.is_err());
     desktop.inject_physical(motion);
+    assert!(matches!(
+        notifications.recv().await.unwrap(),
+        SessionEvent::Voice(VoiceProgress::MonitorRestored)
+    ));
     assert_eq!(owner.status().await.unwrap().state, SessionState::Paused);
     owner.resume().await.unwrap();
-    assert_eq!(
-        owner.status().await.unwrap().execution_epoch,
-        paused.execution_epoch
-    );
+    let resumed = owner.status().await.unwrap();
+    assert_eq!(resumed.state, SessionState::Ready);
+    assert_eq!(resumed.pause_cause, None);
+    assert_eq!(resumed.execution_epoch, paused.execution_epoch);
     assert!(desktop.recorded().is_empty());
 }
 
@@ -1010,6 +1048,70 @@ async fn disabled_brain_keeps_listening_without_claiming_a_voice_grant() {
     ));
     assert_eq!(owner.status().await.unwrap(), listening);
     assert_eq!(io.captures.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
+async fn local_keys_and_scrolling_follow_the_active_editor_without_a_browser() {
+    let desktop = Arc::new(FakeDesktop::new());
+    let owner = start_control(
+        config(),
+        desktop.clone(),
+        Arc::new(Harness::default()),
+        None,
+        routing::build_models(&RoutingConfig::default()).unwrap(),
+    )
+    .await
+    .unwrap();
+    desktop.set_active_window(Some(WindowInfo {
+        id: "editor".into(),
+        app: Some("Editor".into()),
+        title: "Test".into(),
+        editable: Some(true),
+        bounds: Some(Rect {
+            x: 1040,
+            y: 80,
+            width: 400,
+            height: 360,
+        }),
+    }));
+    for text in [
+        "Нажми таб.",
+        "Нажми Escape",
+        "Прокрутите страницу вниз на один экран.",
+    ] {
+        assert_eq!(
+            owner
+                .command_with_origin(CommandOrigin::LocalText, text.into())
+                .await
+                .unwrap(),
+            CommandOutcome::Completed
+        );
+    }
+    let actions = desktop.recorded();
+    let [
+        Primitive::Key { chord: tab },
+        Primitive::Key { chord: escape },
+        Primitive::Scroll { target, delta: -8 },
+    ] = actions.as_slice()
+    else {
+        panic!("Expected two keys and one scroll in the editor");
+    };
+    assert_eq!(tab, &["Tab"]);
+    assert_eq!(escape, &["Escape"]);
+    assert_eq!(
+        target
+            .to_pixel(Rect {
+                x: 0,
+                y: 0,
+                width: 1280,
+                height: 720
+            })
+            .unwrap(),
+        (1160, 260)
+    );
+    assert!(owner.command("следующая вкладка".into()).await.is_err());
+    assert_eq!(desktop.recorded().len(), 3);
+    owner.stop().await.unwrap();
 }
 
 #[tokio::test]
@@ -2439,6 +2541,179 @@ impl Verify for OfflineVerifier {
     fn assess(&self, _: Ctx, _: Check) -> BoxFuture<'static, Result<Verdict, ModelError>> {
         Box::pin(async { Err(ModelError::Transport("offline".into())) })
     }
+}
+
+#[tokio::test]
+async fn studio_stops_after_three_rejected_tools_without_paying_for_another_retry() {
+    let io = Arc::new(Harness::default());
+    let owner = ControlHandle::start_with_runtime(
+        config(),
+        io.clone(),
+        io.clone(),
+        None,
+        models(&io),
+        ControlRuntime {
+            local_voice_events: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    owner.command("test".into()).await.unwrap();
+    let brain = io.brains.lock().unwrap()[0].1.clone();
+    for i in 1..=3 {
+        brain
+            .unbounded_send(BrainEvent::Update {
+                envelope: envelope(&owner.status().await.unwrap()),
+                update: Update::Ready(Action::Key { chord: vec![] }),
+            })
+            .unwrap();
+        if i < 3 {
+            timeout(Duration::from_secs(2), async {
+                while io
+                    .brain_inputs
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|v| matches!(v, BrainInput::ToolResult { .. }))
+                    .count()
+                    < i
+                {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+        }
+    }
+    let paused = wait_for(SessionState::Paused, &owner).await;
+    assert_eq!(paused.pause_cause, Some(PauseCause::NoProgress));
+    assert!(io.applied.lock().unwrap().is_empty());
+    assert_eq!(
+        io.brain_inputs
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|v| matches!(v, BrainInput::ToolResult { .. }))
+            .count(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn studio_keeps_a_failed_capture_explicit_and_never_resends_the_input() {
+    let io = Arc::new(Harness::default());
+    let owner = ControlHandle::start_with_runtime(
+        config(),
+        io.clone(),
+        io.clone(),
+        None,
+        models(&io),
+        ControlRuntime {
+            local_voice_events: true,
+            tool_repaint_delay: Duration::from_millis(80),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    owner.command("write once".into()).await.unwrap();
+    let brain = io.brains.lock().unwrap()[0].1.clone();
+    io.fail_capture.store(true, Ordering::Relaxed);
+    brain
+        .unbounded_send(BrainEvent::Update {
+            envelope: envelope(&owner.status().await.unwrap()),
+            update: text("once"),
+        })
+        .unwrap();
+    timeout(Duration::from_secs(2), async {
+        while !io.brain_inputs.lock().unwrap().iter().any(|message| {
+            matches!(
+                message,
+                BrainInput::ToolResult {
+                    result: ResultMsg::AppliedUnverified { .. },
+                    ..
+                }
+            )
+        }) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let state = owner.status().await.unwrap();
+    assert_eq!(state.state, SessionState::Running);
+    assert!(state.observation_id.is_none());
+    assert_eq!(io.applied.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn studio_refreshes_the_frame_after_uncertain_input_and_pauses_at_three_misses() {
+    let io = Arc::new(Harness::default());
+    let owner = ControlHandle::start_with_runtime(
+        config(),
+        io.clone(),
+        io.clone(),
+        None,
+        ModelBundle {
+            verify: Arc::new(OfflineVerifier),
+            ..models(&io)
+        },
+        ControlRuntime {
+            local_voice_events: true,
+            tool_repaint_delay: Duration::from_millis(80),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    owner.command("draw a house".into()).await.unwrap();
+    let brain = io.brains.lock().unwrap()[0].1.clone();
+    for (index, x) in [0.2, 0.4, 0.6].into_iter().enumerate() {
+        let current = owner.status().await.unwrap();
+        let sent = envelope(&current);
+        let id = sent.command_id.clone();
+        brain
+            .unbounded_send(BrainEvent::Update {
+                envelope: sent,
+                update: Update::Ready(Action::Click {
+                    target: Target::Point(NormPoint { x, y: 0.5 }),
+                    button: MouseButton::Left,
+                    count: 1,
+                }),
+            })
+            .unwrap();
+        if index < 2 {
+            timeout(Duration::from_secs(3), async {
+                loop {
+                    {
+                        let inputs = io.brain_inputs.lock().unwrap();
+                        if let [
+                            ..,
+                            BrainInput::ToolResult { command_id, result },
+                            BrainInput::Observation { observation, .. },
+                        ] = &inputs[..]
+                            && command_id == &id
+                        {
+                            let ResultMsg::AppliedUnverified { receipt, .. } = result else {
+                                panic!("unexpected verification {result:?}");
+                            };
+                            assert_eq!(Some(receipt.observation_id), current.observation_id);
+                            assert!(observation.observation_id > receipt.observation_id);
+                            break;
+                        }
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(io.applied.lock().unwrap().len(), index + 1);
+        }
+    }
+    let paused = wait_for(SessionState::Paused, &owner).await;
+    assert_eq!(paused.pause_cause, Some(PauseCause::NoProgress));
+    assert_eq!(io.applied.lock().unwrap().len(), 3);
 }
 
 #[tokio::test]

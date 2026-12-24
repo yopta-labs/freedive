@@ -36,6 +36,7 @@ impl fmt::Debug for SecretValue {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SecretSource {
+    Session,
     EnvVar,
     CredentialsFile,
     Keyless,

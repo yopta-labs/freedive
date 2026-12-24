@@ -474,7 +474,7 @@ impl Driver for Win32Desktop {
         self.keys.lock().unwrap().held(key)
     }
 
-    async fn type_text(&self, text: &str) -> Result<(), DesktopError> {
+    async fn type_text(&self, _: u64, text: &str) -> Result<(), DesktopError> {
         for (index, ch) in text.chars().enumerate() {
             if index > 0 {
                 tokio::time::sleep(TEXT_CHAR_GAP).await;

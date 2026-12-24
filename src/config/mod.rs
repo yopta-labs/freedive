@@ -295,6 +295,12 @@ impl<'de> Deserialize<'de> for PublicHttpHeaders {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ServiceTier {
+    Priority,
+}
+
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderConfig {
@@ -321,6 +327,8 @@ pub struct ProviderConfig {
     pub lifecycle: Option<crate::models::LifecycleCapabilities>,
     pub thinking: Option<bool>,
     pub reasoning_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_tier: Option<ServiceTier>,
     pub vision_max_edge: Option<u32>,
     pub vision_detail: Option<String>,
     pub cache: Option<ProviderCacheConfig>,
@@ -847,6 +855,7 @@ impl ProviderConfig {
             strict_confirmed_playback: self.strict_confirmed_playback,
             lifecycle: self.lifecycle,
             reasoning_effort: self.reasoning_effort.clone(),
+            service_tier: self.service_tier,
             timeout_secs: self.timeout_secs,
             vision_max_edge: self.vision_max_edge,
         }
@@ -883,6 +892,9 @@ impl ProviderConfig {
             return Err(invalid("Remove literal credentials from provider settings"));
         }
         self.validate_references()?;
+        if self.service_tier.is_some() && self.kind != "openai-compat" {
+            return Err(invalid("service_tier requires openai-compat"));
+        }
         if let Some(tag) = &self.transcription_language {
             let mut parts = tag.split('-');
             let language = parts.next().unwrap_or_default();

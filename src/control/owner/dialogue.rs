@@ -7,6 +7,7 @@ use std::{
 };
 use tokio::sync::Notify;
 
+use super::instant::browser_candidate;
 use super::*;
 use crate::frame::TransmittedObservations;
 use crate::models::{
@@ -89,10 +90,56 @@ pub(super) enum VoiceInput {
 
 #[derive(Debug, thiserror::Error)]
 pub(super) enum DialogueError {
-    #[error(transparent)]
+    #[error("{}", model_notice(.0))]
     Model(#[from] ModelError),
     #[error("{0}")]
     Limit(&'static str),
+}
+
+// Не включаем в события сеанса метки из тела ответа провайдера.
+fn model_notice(error: &ModelError) -> String {
+    match error {
+        ModelError::Http { status, .. } => {
+            let reason = reqwest::StatusCode::from_u16(*status)
+                .ok()
+                .and_then(|code| code.canonical_reason())
+                .unwrap_or("Request failed");
+            format!("Model transport failed: HTTP {status} ({reason})")
+        }
+        ModelError::Rpc { code, .. } => format!("Invalid model response: RPC {code}"),
+        _ => error.to_string(),
+    }
+}
+
+#[test]
+fn session_notice_keeps_status_without_untrusted_provider_labels() {
+    for (error, expected) in [
+        (
+            ModelError::Http {
+                status: 429,
+                message: "private".into(),
+            },
+            "HTTP 429 (Too Many Requests)",
+        ),
+        (
+            ModelError::Http {
+                status: 599,
+                message: "private".into(),
+            },
+            "HTTP 599",
+        ),
+        (
+            ModelError::Rpc {
+                code: -32600,
+                message: "private".into(),
+            },
+            "RPC -32600",
+        ),
+    ] {
+        let message = DialogueError::Model(error).to_string();
+        assert!(message.contains(expected));
+        assert!(!message.contains("private"));
+    }
 }
 
 pub(super) enum TurnWork {
@@ -644,6 +691,13 @@ fn feedback(item: &BrainInput) -> bool {
 fn dictation(text: &str) -> Option<&str> {
     let text = text.trim_start();
     let (verb, rest) = text.split_once(|c: char| c.is_whitespace() || matches!(c, ':' | '：'))?;
+    if matches!(
+        verb.to_lowercase().as_str(),
+        "напечатай" | "введи" | "набери" | "продиктуй"
+    ) {
+        let payload = rest.trim().trim_end_matches(['.', '!']).trim_end();
+        return instant::unquote(payload.strip_prefix("текст ").unwrap_or(payload));
+    }
     if !["type", "dictate", "输入", "听写"]
         .iter()
         .any(|v| verb.eq_ignore_ascii_case(v))
@@ -668,27 +722,6 @@ impl ControlHandle {
             || instant::parse(text).is_some()
             || browser_candidate(text)
     }
-}
-
-// Only these local phrases need foreground evidence before we know whether
-// a Brain is required. The actual shortcut still comes from parse_browser.
-fn browser_candidate(text: &str) -> bool {
-    if text.trim().chars().count() > 80 {
-        return false;
-    }
-    let phrase = text
-        .split_ascii_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_ascii_lowercase();
-    let phrase = phrase.trim_end_matches(['.', '!', '。', '！']);
-    matches!(phrase, "next tab" | "下一个标签页")
-        || matches!(phrase, "previous tab" | "prev tab" | "上一个标签页")
-        || matches!(phrase, "select all" | "全选")
-        || matches!(phrase, "reload" | "refresh" | "刷新" | "刷新页面")
-        || matches!(phrase, "back" | "go back" | "后退" | "返回上一页")
-        || matches!(phrase, "forward" | "go forward" | "前进")
-        || matches!(phrase, "find" | "查找" | "页内查找")
 }
 
 struct RememberIntent<'a>(&'a str);

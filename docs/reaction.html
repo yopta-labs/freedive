@@ -1,0 +1,505 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<title>Время реакции · FreeDive</title>
+<style>
+:root{font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color-scheme:light;--paper:#f4f5f7;--panel:#fff;--ink:#181c29;--dim:#50596b;--rule:#d8dce3;--blue:#075acc;--hover:#0448aa;--field:#101d33;--target:#50f5ab;--mark:#062e28}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--paper);color:var(--ink);font-variant-numeric:tabular-nums;accent-color:var(--blue);caret-color:var(--blue);scrollbar-color:var(--dim) var(--paper)}
+::selection{background:#bce3fc;color:#09204a}
+button,select,input{font:inherit;color:inherit;border-radius:9px;background:var(--panel);border:1px solid var(--rule);padding:9px 13px;min-height:44px;min-width:0}
+button,select{cursor:pointer}
+button{font-weight:600;transition:background-color .15s}
+button:hover{background:var(--paper)}
+button:active{background:var(--rule)}
+button:focus-visible,select:focus-visible,input:focus-visible,summary:focus-visible{outline:3px solid #398dfd;outline-offset:3px}
+button:disabled{opacity:.55;cursor:default}
+.primary{background:var(--blue);color:white;border:0;padding-inline:20px}
+.primary:hover{background:var(--hover)}
+.primary:active{background:#083580}
+header,main{width:min(100% - 48px,1016px);margin:auto}
+header{display:flex;align-items:center;gap:11px;padding:24px 0 20px}
+header strong{font-size:1.25rem;letter-spacing:-.03em}
+header span{margin-left:auto;color:var(--dim);font-size:.875rem}
+main{padding:16px 0 48px}
+h1,h2,p{margin:0}
+h1{font-size:2rem;line-height:1.15;letter-spacing:-.035em;text-wrap:balance}
+h2{font-size:1.25rem;line-height:1.25;letter-spacing:-.015em}
+p{max-width:68ch;color:var(--dim);text-wrap:pretty}
+.sheet{background:var(--panel);border:1px solid var(--rule);border-radius:16px;overflow:hidden}
+.setup{display:grid;grid-template-columns:1.25fr 1fr;align-items:stretch}
+.config{padding:34px 36px}
+.config p{margin:12px 0 25px}
+.fields{display:grid;gap:14px;grid-template-columns:1.2fr 1fr;margin-bottom:24px}
+label{display:grid;gap:5px;color:var(--dim);font-size:.875rem;font-weight:500;min-width:0}
+label:first-child{grid-column:1/-1}
+input,select{width:100%;color:var(--ink);font-size:1rem}
+#start{width:100%}
+.preview{padding:14px;margin:12px 12px 12px 0;border-radius:10px;position:relative;overflow:hidden;background:var(--field);color:#d5e2fd;display:grid;place-items:center}
+#plot{position:absolute;inset:8% 8% 19%;display:grid;grid-template-rows:auto 1fr auto;gap:10px;font-size:.875rem}
+#plotTop{display:flex;justify-content:space-between;gap:6px}
+#bars{display:flex;align-items:end;justify-content:space-evenly;gap:2px;border-block:1px solid #6983a0;min-height:12px}
+#bars span{flex:1;max-width:36px;background:#5ddfd7;border-radius:2px 2px 0 0;min-height:2px}
+#bars span.skip{background:#ffaf77}
+#axis{display:flex;justify-content:space-between}
+.preview svg{position:absolute;inset:6% 5% 16%;width:90%;height:78%;color:#68809d}
+.preview small{position:absolute;bottom:21px;left:20px;right:20px;font-size:.875rem;text-align:center}
+.square{position:absolute;left:calc(50% - 24px);top:calc(45% - 24px);width:48px;height:48px;background:var(--target);border-radius:3px}
+.square:before,.square:after{content:"";position:absolute;width:16px;height:2px;background:var(--mark);inset:23px 16px}
+.square:after{transform:rotate(90deg)}
+.help{padding:22px 36px 24px;border-top:1px solid var(--rule);display:flex;align-items:center;justify-content:space-between;gap:22px}
+.help h2{font-size:1rem;margin-bottom:6px}
+.help p{font-size:.95rem}
+.help button{flex-shrink:0}
+#status{color:var(--dim);margin-top:15px;font-weight:500}
+#status:empty{margin:0}
+details{margin:18px 1px 0;padding:4px 0}
+summary{color:var(--blue);font-weight:500;cursor:pointer;width:fit-content;min-height:32px}
+details p{font-size:.9375rem;margin-top:6px}
+.results{margin-top:28px}
+.row{display:flex;justify-content:space-between;align-items:center;gap:12px;margin:0 0 12px}
+.table{overflow-x:auto;scrollbar-color:var(--dim) var(--panel)}
+table{border-collapse:collapse;width:100%;white-space:nowrap;font-size:.92rem}
+th,td{padding:14px 17px;border-bottom:1px solid var(--rule);text-align:right}
+th{color:var(--dim);font-size:.875rem;font-weight:500}
+td:first-child,th:first-child{text-align:left}
+td:first-child{font-weight:600}
+td small{display:block;color:var(--dim);font-weight:400}
+tbody tr:last-child td{border:0}
+tbody tr:first-child{background:color-mix(in srgb,var(--blue) 5%,var(--panel))}
+#hint{font-size:.875rem;margin-top:10px}
+#lab{position:fixed;inset:0;background:var(--field);color:#fff;display:grid;grid-template-rows:auto 1fr;touch-action:none;user-select:none;-webkit-user-select:none}
+.bar{display:flex;align-items:center;gap:20px;padding:12px 24px;font-weight:500;border-bottom:1px solid #34455d}
+.bar button{margin-left:auto;color:white;background:transparent;border-color:#607797;font-size:.925rem}
+.bar button:hover{background:#293f5d}
+#field{position:relative;overflow:hidden}
+#countdown{position:absolute;inset:0;display:grid;place-items:center;color:#d5e2fd}
+#target{pointer-events:none}
+#progress{font-size:1.1rem}
+#missed{color:#d5e2fd}
+@media(prefers-color-scheme:dark){
+ :root{color-scheme:dark;--paper:#15161b;--panel:#22242b;--ink:#f7f8fa;--dim:#b7bdce;--rule:#424753;--blue:#8dbdff}
+ .primary{background:#0761d8}
+}
+@media(max-width:740px){
+ header,main{width:calc(100% - 28px)}
+ header{padding:16px 2px 13px}
+ header span{font-size:.8rem}
+ main{padding-top:0}
+ .setup{grid-template-columns:1fr}
+ .preview{margin:9px 9px 0;height:145px;grid-row:1}
+ .preview small{bottom:9px}
+ #plot{inset:7px 15px 36px;font-size:.78rem;gap:4px}
+ .config{padding:20px}
+ h1{font-size:1.6rem}
+ .config p{margin:9px 0 17px}
+ .fields{margin-bottom:17px}
+ .help{display:block;padding:18px 20px}
+ .help button{margin-top:14px;width:100%}
+ .row{flex-wrap:wrap}
+ .bar{padding:8px 12px;gap:12px}
+ .bar button{padding-inline:11px}
+ #progress,#missed{font-size:.9rem}
+ .results .sheet{border:0;background:transparent}
+ .table,table,tbody{display:block}
+ thead{display:none}
+ tr{display:grid;grid-template-columns:1fr 1fr;gap:8px;background:var(--panel);padding:16px;margin-bottom:10px;border-radius:12px}
+ tbody tr:first-child{background:var(--panel)}
+ td{display:grid;border:0;padding:0;text-align:left}
+ td:first-child{grid-column:1/-1;border-bottom:1px solid var(--rule);padding-bottom:10px;white-space:normal}
+ td:not(:first-child):before{content:attr(data-label);color:var(--dim);font-size:.85rem}
+}
+#practice{max-width:760px;margin:0 auto}
+#practice .sheet{padding:clamp(20px,4vw,36px);margin:22px 0}
+#practice h1{margin-bottom:13px}
+#practice .row{gap:16px;margin-bottom:25px}
+#practice .row h2{flex:1}
+#practice form{padding:20px 0 0;border-top:1px solid var(--rule)}
+#practice input{margin-top:5px;font-size:1.15rem;min-height:48px}
+#practice .actions{display:flex;justify-content:flex-end;gap:12px;flex-wrap:wrap;margin-top:18px}
+#practice .primary:disabled{background:var(--dim);opacity:.7}
+#practice .note{border-top:1px solid var(--rule);padding:20px 0 0}
+#practice .note strong{display:block;font-size:1.3rem;overflow-wrap:anywhere}
+#practice .instruction{font-size:clamp(1.05rem,2.4vw,1.3rem);color:var(--ink);max-width:60ch}
+#practice .fine{font-size:.92rem;margin:14px 0}
+#practice .success{color:var(--blue);font-weight:600}
+#practice .step{margin:0 0 7px;font-size:.95rem;font-weight:600}
+#practice button{min-height:46px}
+#practice [role="status"]{min-height:1.6em}
+@media(max-width:480px){#practice .row h2,#practice .row button{flex-basis:100%}}
+@media(prefers-reduced-motion:reduce){button{transition:none}}
+</style>
+</head>
+<body>
+<header id="brand">
+  <svg viewBox="0 0 80 80" width="38" height="38" aria-hidden="true">
+    <defs><linearGradient id="tile" x1="0" y1="0" x2=".6" y2="1"><stop stop-color="#414081"/><stop offset="1" stop-color="#070c2c"/></linearGradient></defs>
+    <rect width="80" height="80" rx="21" fill="url(#tile)"/>
+    <ellipse cx="40" cy="51" rx="27" ry="11" transform="rotate(-17 40 51)" fill="#08446c" stroke="#2de9d8" stroke-width="6"/>
+    <path d="M19 15L30 9L39 24L47 15L50 52L18 32L29 30Z" fill="#edffff"/>
+  </svg>
+  <strong>FreeDive</strong><span>Локальный тест</span>
+</header>
+<main id="home">
+  <section id="practice" aria-labelledby="practiceTitle" hidden>
+    <h1 id="practiceTitle">Проверка управления</h1>
+    <p>Начните сеанс FreeDive и выберите этот браузер. Скажите или напишите одну команду.</p>
+    <p class="instruction">«Создай заметку с названием „Маяк“ и сохрани её».</p>
+    <div class="sheet">
+      <div class="row">
+        <h2>Пробные заметки</h2>
+        <button class="primary" id="newNote" type="button">Новая заметка</button>
+        <button id="restartNotes" type="button" hidden>Повторить</button>
+      </div>
+      <p class="step" id="stage">Шаг 1 из 3</p>
+      <p role="status" id="noteStatus">Жду нажатия на кнопку создания заметки.</p>
+      <form autocomplete="off" id="noteForm" hidden>
+        <label for="noteTitle">Название заметки</label>
+        <input id="noteTitle" type="text" maxlength="80" spellcheck="false" required>
+        <div class="actions">
+          <button type="button" id="cancelNote">Отмена</button>
+          <button class="primary" type="submit" id="saveNote" disabled>Сохранить</button>
+        </div>
+      </form>
+      <div class="note" id="noteResult" hidden><strong id="savedTitle"></strong></div>
+    </div>
+    <p class="fine">Заметка исчезнет при перезагрузке страницы. Упражнение не требует доступа к файлам или приложению «Заметки».</p>
+    <p class="fine">Страница работает локально. Во время сеанса FreeDive может отправлять звук и снимки экрана провайдеру. Закройте личные окна.</p>
+  </section>
+  <section class="sheet" aria-labelledby="title">
+    <div class="setup">
+      <form class="config" id="config">
+        <h1 id="title">Время реакции</h1>
+        <p>Нажимайте на зелёный квадрат, как только он появится. После попадания он сменит место. На каждую цель есть 10 секунд.</p>
+        <div class="fields">
+          <label>Кто нажимает
+            <select id="actor">
+              <option value="manual">Человек</option>
+              <option value="freehand">Freehand + FreeDive</option>
+              <option value="skydive">Skydive</option>
+              <option value="other">Другой агент</option>
+            </select>
+          </label>
+          <label>Число целей
+            <select id="size"><option>5</option><option selected>20</option><option>50</option></select>
+          </label>
+          <label>№ серии
+            <input id="seed" type="number" value="42" min="1" max="999999" required inputmode="numeric">
+          </label>
+        </div>
+        <button class="primary" id="start" type="submit">Начать тест</button>
+      </form>
+      <div class="preview">
+        <div id="plot" hidden>
+          <div id="plotTop"><span>Время до клика</span><span id="maximum"></span></div>
+          <div id="bars" role="img"></div>
+          <div id="axis"><span>1</span><span id="last"></span></div>
+        </div>
+        <svg aria-hidden="true" viewBox="0 0 320 260" preserveAspectRatio="xMidYMid meet" fill="none" stroke="currentColor">
+          <path d="M50 60V30H80M240 30H270V60M270 200V230H240M80 230H50V200" stroke-width="2"/>
+          <path d="M0 130H114M206 130H320M160 0V84M160 176V260" stroke-dasharray="3 6"/>
+          <circle cx="160" cy="130" r="52"/><circle cx="160" cy="130" r="94" opacity=".35"/>
+        </svg>
+        <span class="square"></span><small id="caption">Размер цели 48 × 48 пикселей</small>
+      </div>
+    </div>
+    <div class="help">
+      <div><h2>Команда для агента</h2><p id="prompt"></p></div>
+      <button type="button" id="copy">Скопировать</button>
+    </div>
+  </section>
+  <p id="status" role="status" aria-live="polite"></p>
+  <section class="results" id="results" hidden aria-labelledby="history">
+    <div class="row"><h2 id="history" tabindex="-1">Результаты</h2><button id="download">Скачать JSON</button></div>
+    <div class="sheet table">
+      <table aria-label="Сравнение попыток">
+        <thead><tr><th>Серия</th><th>Попадания</th><th>Промахи</th><th>Пропуски</th><th>Медиана</th><th>p95</th></tr></thead>
+        <tbody id="body"></tbody>
+      </table>
+    </div>
+    <p id="hint"></p>
+  </section>
+  <details><summary>Как сравнить результаты</summary>
+    <p>Сохраните номер серии, число целей, размер окна и масштаб. Последовательность позиций повторится. Меняйте только того, кто нажимает. Для точного сравнения используйте один компьютер и браузер.</p>
+    <p>Таймер идёт от подготовки кадра в браузере до нажатия. Медиана и p95 учитывают только попадания. Клик мимо цели добавляет промах и оставляет таймер включённым. Через 10 секунд цель считается пропущенной.</p>
+    <p>Страница работает без сети. Вы выбираете участника вручную. Смена вкладки или размера окна прерывает тест. Результаты исчезнут при перезагрузке. Перед закрытием можно скачать их в JSON.</p>
+  </details>
+</main>
+<section id="lab" hidden aria-label="Проверка времени реакции">
+  <div class="bar">
+    <span id="progress" aria-live="polite"></span><span id="missed"></span>
+    <button id="stop" type="button" aria-label="Остановить тест">Стоп</button>
+  </div>
+  <div id="field">
+    <span id="countdown">Приготовьтесь</span>
+    <span id="target" class="square" hidden></span>
+  </div>
+</section>
+<script>
+'use strict';
+const byId = id => document.getElementById(id);
+function practice() {
+  for (const child of byId('home').children) child.hidden = child.id !== 'practice';
+  document.title = 'Проверка управления · FreeDive';
+  const field = byId('noteTitle');
+  const form = byId('noteForm');
+  const status = byId('noteStatus');
+  const create = byId('newNote');
+  const restart = byId('restartNotes');
+  const stage = byId('stage');
+  function reset() {
+    form.reset();
+    form.hidden = restart.hidden = byId('noteResult').hidden = true;
+    byId('savedTitle').textContent = '';
+    byId('saveNote').disabled = true;
+    status.classList.remove('success');
+    status.textContent = 'Жду нажатия на кнопку создания заметки.';
+    stage.textContent = 'Шаг 1 из 3';
+    create.hidden = false;
+    create.focus();
+  }
+  function editing() {
+    const empty = !field.value.trim();
+    byId('saveNote').disabled = empty;
+    stage.textContent = empty ? 'Шаг 2 из 3' : 'Шаг 3 из 3';
+    status.textContent = empty ? 'Форма открыта. Теперь введите название.' : 'Название введено. Сохраните заметку.';
+  }
+  create.addEventListener('click', () => {
+    create.hidden = true;
+    form.hidden = false;
+    editing();
+    field.focus();
+  });
+  field.addEventListener('input', editing);
+  restart.addEventListener('click', reset);
+  byId('cancelNote').addEventListener('click', reset);
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    const title = field.value.trim();
+    if (!title) return;
+    form.hidden = true;
+    byId('savedTitle').textContent = title;
+    byId('noteResult').hidden = restart.hidden = false;
+    const exact = title === 'Маяк';
+    status.classList.toggle('success', exact);
+    stage.textContent = exact ? 'Все три шага выполнены' : 'Проверьте название';
+    status.textContent = exact ? 'Заметка «Маяк» сохранена.' : 'Заметка сохранена с другим названием. Повторите проверку.';
+    restart.focus();
+  });
+}
+if (location.hash === '#practice' || location.pathname.endsWith('/practice.html')) practice();
+const field = byId('field');
+const target = byId('target');
+const statusText = byId('status');
+const limit = 10000;
+const side = 48;
+const historyRows = [];
+let active = null;
+let timeoutId;
+let frameId;
+
+function updatePrompt() {
+  const bridge = byId('actor').value === 'freehand' ? 'Используй FreeDive. ' : '';
+  byId('prompt').textContent = bridge + 'Нажми «Начать тест». По изображению экрана нажимай в центр каждого зелёного квадрата. Используй только мышь. Остановись при появлении результатов.';
+}
+byId('actor').addEventListener('change', updatePrompt);
+updatePrompt();
+byId('copy').addEventListener('click', async () => {
+  const prompt = byId('prompt');
+  try {
+    await navigator.clipboard.writeText(prompt.textContent);
+    statusText.textContent = 'Команда скопирована. Передайте её выбранному агенту.';
+  } catch {
+    const range = document.createRange();
+    range.selectNodeContents(prompt);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    statusText.textContent = 'Команда выделена. Скопируйте её сочетанием клавиш или через меню браузера.';
+  }
+});
+
+function positions(seed, count, width, height) {
+  const random = span => {
+    seed = (Math.imul(1664525,seed) + 1013904223) >>> 0;
+    return Math.floor(seed / 4294967296 * span);
+  };
+  const list = [];
+  for (let i = 0; i < count; i++) {
+    let x, y;
+    for (let j = 0; j < 32; j++) {
+      x = 12 + random(width - side - 23);
+      y = 12 + random(height - side - 23);
+      const prev = list.at(-1);
+      if (!prev || Math.hypot(prev.x - x, prev.y - y) >= Math.min(160,Math.min(width,height) / 2)) break;
+    }
+    list.push({x,y});
+  }
+  return list;
+}
+
+function dimensions() {
+  return {width:field.clientWidth, height:field.clientHeight, dpr:window.devicePixelRatio};
+}
+function geometryUnchanged() {
+  const current = dimensions();
+  if (['width','height','dpr'].some(k => current[k] !== active.screen[k])) {
+    cancel('Размер поля изменился. Запустите серию заново.');
+    return false;
+  }
+  return true;
+}
+function cancel(message) {
+  if (!active) return;
+  clearTimeout(timeoutId);
+  cancelAnimationFrame(frameId);
+  active = null;
+  target.hidden = true;
+  byId('lab').hidden = true;
+  byId('brand').hidden = byId('home').hidden = false;
+  statusText.textContent = message;
+  byId('start').focus({preventScroll:true});
+}
+function queueTarget() {
+  target.hidden = true;
+  const current = active;
+  if (!current) return;
+  current.live = false;
+  frameId = requestAnimationFrame(() => {
+    if (active !== current || !geometryUnchanged()) return;
+    const point = current.positions[current.rows.length];
+    byId('countdown').hidden = true;
+    target.style.left = point.x + 'px';
+    target.style.top = point.y + 'px';
+    byId('progress').textContent = 'Цель ' + (current.rows.length + 1) + ' из ' + current.count;
+    target.hidden = false;
+    current.misses = 0;
+    current.start = performance.now();
+    current.live = true;
+    timeoutId = setTimeout(expire, limit);
+  });
+}
+function expire() {
+  if (!active?.live) return;
+  const remaining = limit - (performance.now() - active.start);
+  if (remaining > 0) timeoutId = setTimeout(expire, Math.ceil(remaining));
+  else settle(null);
+}
+function settle(elapsed) {
+  if (!geometryUnchanged()) return;
+  const state = active;
+  clearTimeout(timeoutId);
+  const point = state.positions[state.rows.length];
+  state.rows.push({...point, elapsed_ms:elapsed === null ? null : Math.round(elapsed * 10)/10, misses:state.misses});
+  if (state.rows.length < state.count) return queueTarget();
+  cancel('Серия завершена.');
+  summarize(state);
+}
+field.addEventListener('pointerdown', e => {
+  if (!e.isTrusted || !e.isPrimary || e.button !== 0 || !active?.live) return;
+  const elapsed = performance.now() - active.start;
+  if (elapsed >= limit) return expire();
+  if (!geometryUnchanged()) return;
+  const bounds = target.getBoundingClientRect();
+  if (e.clientX >= bounds.left && e.clientX < bounds.right && e.clientY >= bounds.top && e.clientY < bounds.bottom) {
+    settle(elapsed);
+  } else {
+    active.misses++;
+    byId('missed').textContent = 'Промахи ' + ++active.totalMisses;
+  }
+});
+byId('config').addEventListener('submit', event => {
+  event.preventDefault();
+  if (active) return;
+  byId('brand').hidden = byId('home').hidden = true;
+  byId('lab').hidden = false;
+  byId('countdown').hidden = false;
+  byId('progress').textContent = 'Старт';
+  byId('missed').textContent = 'Промахи 0';
+  const count = Number(byId('size').value);
+  const seed = Number(byId('seed').value);
+  const screen = dimensions();
+  active = {seed,count,screen,actor:byId('actor').value,rows:[],totalMisses:0,live:false};
+  if (screen.width < 200 || screen.height < 160) return cancel('Увеличьте окно и начните заново.');
+  active.positions = positions(seed, count, screen.width, screen.height);
+  timeoutId = setTimeout(queueTarget, 650);
+});
+byId('stop').addEventListener('click', () => cancel('Тест остановлен. Незавершённая серия не учитывается.'));
+window.addEventListener('keydown', e => {
+  if (e.key === 'Escape') cancel('Тест остановлен. Незавершённая серия не учитывается.');
+});
+window.addEventListener('resize', () => { if (active) geometryUnchanged(); });
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) cancel('Вкладка была скрыта. Запустите серию заново.');
+});
+
+function plot(rows) {
+  const top = Math.max(1,...rows.map(r => r.elapsed_ms ?? limit));
+  const bars = byId('bars');
+  bars.replaceChildren();
+  document.querySelector('.preview svg').setAttribute('display','none');
+  document.querySelector('.preview .square').hidden = true;
+  const labels = rows.map((row, i) => {
+    const bar = document.createElement('span');
+    const skipped = row.elapsed_ms === null;
+    bar.classList.toggle('skip',skipped);
+    bar.style.height = (100 * (row.elapsed_ms ?? limit) / top) + '%';
+    bar.title = 'Цель ' + (i + 1) + ' · ' + (skipped ? 'пропуск' : row.elapsed_ms.toLocaleString('ru-RU') + ' мс');
+    bars.append(bar);
+    return bar.title;
+  });
+  bars.setAttribute('aria-label', labels.join('. '));
+  byId('maximum').textContent = Math.ceil(top).toLocaleString('ru-RU') + ' мс';
+  byId('last').textContent = rows.length;
+  byId('caption').textContent = rows.some(r => r.elapsed_ms === null)
+    ? 'Оранжевым отмечены пропуски' : 'Цели в порядке появления';
+  byId('plot').hidden = false;
+}
+
+function summarize(run) {
+  const times = run.rows.map(row => row.elapsed_ms).filter(t => t !== null).sort((a,b) => a-b);
+  const percentile = p => times[Math.ceil(times.length*p)-1] ?? null;
+  const {seed, count, actor, screen, rows} = run;
+  plot(rows);
+  const summary = {hits:times.length, misses:run.totalMisses, skipped:count - times.length,
+    p50_ms:percentile(.5), p95_ms:percentile(.95)};
+  const compatible = historyRows.some(r => r.seed === seed && r.count === count &&
+    ['width','height','dpr'].every(k => r.screen[k] === screen[k]));
+  historyRows.unshift({seed, count, actor, screen, summary, rows});
+  const row = byId('body').insertRow(0);
+  const label = row.insertCell();
+  label.textContent = byId('actor').selectedOptions[0].textContent;
+  const detail = document.createElement('small');
+  detail.textContent = '№ ' + seed + ' · ' + screen.width + ' × ' + screen.height + ' · ' + screen.dpr + 'x';
+  label.append(detail);
+  const format = t => t === null ? 'Нет данных' : t.toLocaleString('ru-RU') + ' мс';
+  const values = [summary.hits + ' из ' + count,summary.misses,summary.skipped,format(summary.p50_ms),format(summary.p95_ms)];
+  values.forEach((value,i) => {
+    const cell = row.insertCell();
+    cell.dataset.label = document.querySelectorAll('th')[i+1].textContent;
+    cell.textContent = value;
+  });
+  byId('hint').textContent = 'Время рассчитано по попаданиям. ' +
+    (compatible ? 'Проверьте промахи и пропуски в сериях с теми же настройками.' :
+    'Для сравнения повторите тест с теми же настройками и другим участником.');
+  byId('results').hidden = false;
+  byId('history').focus({preventScroll:true});
+  byId('results').scrollIntoView({block:'nearest'});
+}
+byId('download').addEventListener('click', () => {
+  if (!historyRows.length) return;
+  const file = new Blob([JSON.stringify({scenario:'freedive-reaction-v1',target_css_px:side,timeout_ms:limit,
+    method:'raf-before-paint-to-pointerdown',actor_source:'manual_selection', runs:historyRows},null,2)],{type:'application/json'});
+  const link = document.createElement('a');
+  link.download = 'freedive-reaction.json';
+  link.href = URL.createObjectURL(file);
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 5000);
+});
+</script>
+</body>
+</html>

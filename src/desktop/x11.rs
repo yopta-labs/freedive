@@ -798,7 +798,7 @@ impl Driver for X11Desktop {
     fn key_needs_release(&self, key: &str) -> bool {
         self.pressed.lock().unwrap().held(key)
     }
-    async fn type_text(&self, text: &str) -> Result<(), DesktopError> {
+    async fn type_text(&self, _: u64, text: &str) -> Result<(), DesktopError> {
         keyboard::type_text(&self.conn, self.root, text)
             .await
             .map_err(backend)

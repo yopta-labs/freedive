@@ -434,7 +434,14 @@ pub(in crate::models) fn decode(
                         Completion::Completed
                     }
                 }
-                _ => Completion::Failed,
+                // Ошибка идёт вместе с usage, чтобы сеанс учёл расход до её возврата.
+                _ => Completion::Failed(transport::live_error(
+                    response
+                        .get("status_details")
+                        .filter(|v| v.is_object())
+                        .unwrap_or(response),
+                    "Realtime response did not complete",
+                )),
             };
             Event::Done {
                 id: id.map(String::from),
@@ -555,6 +562,48 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(&audio[0], Event::Audio{item: Some((id,1)), ..} if id == "a"));
+    }
+
+    #[test]
+    fn realtime_failure_keeps_usage_and_disarms_pending_calls() {
+        let mut wire = OpenAiRealtime::default();
+        let stale = |id: Option<&str>| id == Some("retired");
+        let pending = json!({"type":"response.function_call_arguments.done","response_id":"active",
+            "call_id":"c","name":"inspect","arguments":"{}"});
+        assert!(wire.decode(pending, &stale).unwrap().is_empty());
+        let usage = json!({"input_tokens":11,"output_tokens":5});
+        let terminal = |id: &str, status: &str| {
+            json!({"type":"response.done","response":{
+                "id":id,"status":status,"usage":usage,
+                "status_details":{"error":{"code":"invalid_api_key","message":"private"}}
+            }})
+        };
+        let old = wire.decode(terminal("retired", "failed"), &stale).unwrap();
+        assert!(matches!(
+            &old[0],
+            Event::Done { status: Completion::Completed, usage: report, .. } if report == &usage
+        ));
+        assert_eq!(wire.pending_calls.len(), 1);
+        let active = wire.decode(terminal("active", "failed"), &stale).unwrap();
+        let Event::Done {
+            status: Completion::Failed(error),
+            usage: report,
+            ..
+        } = &active[0]
+        else {
+            panic!("expected failed realtime response");
+        };
+        assert!(wire.pending_calls.is_empty());
+        assert_eq!(report, &usage);
+        assert_eq!(error.http_status(), Some(401));
+        assert!(!format!("{error:?}").contains("private"));
+        let cancelled = wire
+            .decode(terminal("cancelled", "cancelled"), &stale)
+            .unwrap();
+        assert!(matches!(
+            &cancelled[0],
+            Event::Done { status: Completion::Cancelled, usage: report, .. } if report == &usage
+        ));
     }
 
     #[test]
