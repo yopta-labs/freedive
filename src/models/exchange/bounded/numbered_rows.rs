@@ -12,9 +12,14 @@ fn number(text: &str) -> Option<&str> {
         .find(|ch: char| !ch.is_ascii_digit())
         .unwrap_or(tail.len());
     let (digits, rest) = tail.split_at(end);
+    let after = rest.trim_start_matches(['.', ',', '!', '?', ';', ':', '»', '”', '"', ')', ']']);
     if !(2..=18).contains(&end)
+        || prefix.contains(char::is_numeric)
         || rest.contains(char::is_numeric)
-        || rest.starts_with(|c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | '/'))
+        || (!after.is_empty() && !after.starts_with(char::is_whitespace))
+        || after
+            .trim_start()
+            .starts_with(['-', '‑', '–', '—', '/', '_'])
     {
         return None;
     }
@@ -30,6 +35,68 @@ fn number(text: &str) -> Option<&str> {
     .then_some(digits)
 }
 
+// Упоминание номера в исключении или в описании другой строки не задаёт цель.
+fn single_target(text: &str) -> Option<&str> {
+    let id = number(text)?;
+    let normalized = text.to_lowercase();
+    let mut words = normalized
+        .split(|c: char| !c.is_alphabetic())
+        .filter(|s| !s.is_empty());
+    let verb = words.find(|s| !matches!(*s, "пожалуйста" | "please"))?;
+    if !matches!(
+        verb,
+        "открой"
+            | "откройте"
+            | "выбери"
+            | "выберите"
+            | "найди"
+            | "найдите"
+            | "покажи"
+            | "нажми"
+            | "отметь"
+            | "перейди"
+            | "open"
+            | "select"
+            | "find"
+            | "show"
+            | "click"
+            | "mark"
+    ) || words.any(|w| {
+        matches!(
+            w,
+            "не" | "ни"
+                | "без"
+                | "кроме"
+                | "вместо"
+                | "помимо"
+                | "все"
+                | "всё"
+                | "до"
+                | "после"
+                | "перед"
+                | "между"
+                | "not"
+                | "except"
+                | "all"
+                | "other"
+                | "without"
+                | "but"
+                | "before"
+                | "after"
+                | "skip"
+                | "ignore"
+                | "excluding"
+                | "exclude"
+                | "don"
+                | "never"
+        ) || w.starts_with("исключ")
+            || w.starts_with("пропуст")
+    }) {
+        return None;
+    }
+    Some(id)
+}
+
 struct Neighbour {
     point: NormPoint,
     dy: f64,
@@ -43,11 +110,14 @@ pub(super) struct Check {
 
 impl Check {
     pub fn from_labels(objective: &str, labels: &[Label]) -> Option<Self> {
-        let expected = number(objective)?;
+        let expected = single_target(objective)?;
         let numbered: Vec<_> = labels
             .iter()
             .filter(|l| !l.hint)
-            .filter_map(|l| Some((l, number(&l.text)?)))
+            .filter_map(|l| {
+                let id = number(&l.text)?;
+                l.text.trim_end().ends_with(id).then_some((l, id))
+            })
             .collect();
         let mut matches = numbered.iter().filter(|(_, id)| *id == expected);
         let (target, _) = *matches.next()?;
@@ -145,12 +215,46 @@ mod tests {
             "оплати 21 ₽",
             "#21/2",
             "ID 21-Z",
+            "№21‑Б",
+            "№21–Б",
+            "№21.Б",
+            "№21 / Б",
             "ID 21a",
             "№21 и №42",
             "grid 21",
             "№1",
         ] {
             assert_eq!(number(text), None);
+        }
+    }
+
+    #[test]
+    fn regular_commands_and_exceptions_are_not_interchangeable() {
+        let labels = [label("№ 83", 0.1, 0.2), label("№ 38", 0.1, 0.6)];
+        for task in [
+            "Открой запись №83.",
+            "Пожалуйста, выбери счёт номер 83 и покажи его.",
+            "Select ID 83",
+        ] {
+            assert!(Check::from_labels(task, &labels).is_some(), "{task}");
+        }
+        for task in [
+            "Отметь все, кроме №83",
+            "Открой не №83",
+            "Не выбирай №83",
+            "Найди запись перед №83",
+            "Покажи заказы за исключением №83",
+            "Select all but #83",
+            "Mark any except ID83",
+            "Don't open #83",
+            "Open the row after #83",
+            "Введи «№83» в комментарий",
+        ] {
+            assert!(Check::from_labels(task, &labels).is_none(), "{task}");
+        }
+        for code in ["№ 83.Б", "№ 83–b", "№ 83‑Б", "№ 83 А"] {
+            let list = [label("№ 38", 0.1, 0.3), label(code, 0.1, 0.6)];
+            assert!(Check::from_labels("Открой №83", &list).is_none());
         }
     }
 

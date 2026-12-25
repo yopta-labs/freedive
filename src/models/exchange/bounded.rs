@@ -473,7 +473,7 @@ impl Turn<'_> {
         }
         if let Some(rows) = &self.rows {
             context.push_str(&format!(
-                "\nThe requested number appears around y={:.3}. Check the digits and use the control on that same row only.",
+                "\nThe requested number appears around y={:.3}. This is only a position hint. Check the full ID and user intent, including exclusions. If uncertain, ask instead of clicking.",
                 rows.y
             ));
         }
