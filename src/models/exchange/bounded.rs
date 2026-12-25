@@ -161,16 +161,6 @@ impl<'a> BoundedWire<'a> {
         billing: &'a Billing,
         timeout_secs: Option<u64>,
         reports: Reports<'a>,
-        request: impl FnOnce() -> RequestBuilder,
-    ) -> Result<Self, AttemptError> {
-        Self::start_checked(ctx, billing, timeout_secs, reports, || Ok(request())).await
-    }
-
-    async fn start_checked(
-        ctx: &Ctx,
-        billing: &'a Billing,
-        timeout_secs: Option<u64>,
-        reports: Reports<'a>,
         request: impl FnOnce() -> Result<RequestBuilder, ModelError>,
     ) -> Result<Self, AttemptError> {
         // A fresh deadline covers admission, headers and the entire response body.
@@ -943,7 +933,7 @@ impl<C: Codec> Client<C> {
         events: &Events<BrainEvent>,
     ) -> Result<Assistant, AttemptError> {
         let cfg = &self.config;
-        let mut wire = BoundedWire::start_checked(
+        let mut wire = BoundedWire::start(
             ctx,
             &cfg.billing,
             cfg.timeout_secs,

@@ -26,6 +26,7 @@ struct Prediction {
 pub(in crate::models) async fn probability(http: &Transport, audio: Vec<u8>) -> Option<f32> {
     let response = http
         .post("")
+        .ok()?
         .header("content-type", "application/octet-stream")
         .body(audio)
         .send()

@@ -112,7 +112,7 @@ impl VoiceOutput for Http {
             self.meter.mark_unpriced();
             let mut response = self
                 .transport
-                .post("/audio/speech")
+                .post("/audio/speech")?
                 .timeout(Duration::from_secs(60))
                 .json(&body)
                 .send()

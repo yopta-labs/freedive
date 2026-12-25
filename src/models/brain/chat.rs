@@ -213,13 +213,13 @@ impl Codec for Protocol {
         }
         let path = match self {
             Self::Anthropic { thinking_budget } => {
-                return Ok(anthropic::request(
+                return anthropic::request(
                     &cfg.transport,
                     payload,
                     declarations,
                     *thinking_budget,
                     cfg.cache.anthropic_breakpoint == Some(true),
-                ));
+                );
             }
             Self::Ollama { think } => {
                 if let Some(keep) = &cfg.cache.keep_alive {
@@ -287,7 +287,7 @@ impl Codec for Protocol {
             .into_iter()
             .map(|f| json!({"type":"function","function":f}))
             .collect();
-        Ok(cfg.transport.post(path).json(&payload))
+        Ok(cfg.transport.post(path)?.json(&payload))
     }
 
     fn absorb(&self, reply: &mut Reply, record: Value) -> Result<bool, AttemptError> {

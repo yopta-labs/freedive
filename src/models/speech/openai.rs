@@ -131,7 +131,7 @@ impl Transcriber {
             let boundary = Uuid::new_v4().simple().to_string();
             let request = self
                 .transport
-                .post("/audio/transcriptions")
+                .post("/audio/transcriptions")?
                 .header(
                     "content-type",
                     format!("multipart/form-data; boundary={boundary}"),
@@ -148,7 +148,7 @@ impl Transcriber {
                 Reports::Cumulative(None),
                 || {
                     admitted.store(true, Ordering::Relaxed);
-                    request
+                    Ok(request)
                 },
             ));
             std::future::poll_fn(|cx| {

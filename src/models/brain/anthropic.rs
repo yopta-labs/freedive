@@ -50,7 +50,7 @@ pub(super) fn request(
     declarations: Vec<Value>,
     thinking_budget: Option<u32>,
     breakpoint: bool,
-) -> RequestBuilder {
+) -> Result<RequestBuilder, ModelError> {
     body["max_tokens"] = json!(thinking_budget.map_or(4096, |budget| budget + 4096));
     if let Some(budget) = thinking_budget {
         body["thinking"] = json!({"type": "enabled", "budget_tokens": budget});
@@ -62,14 +62,14 @@ pub(super) fn request(
         tool["cache_control"] = json!({"type":"ephemeral"});
     }
     let request = transport
-        .post("/messages")
+        .post("/messages")?
         .header("anthropic-version", "2023-06-01");
     let request = if thinking_budget.is_some() {
         request.header("anthropic-beta", "interleaved-thinking-2025-05-14")
     } else {
         request
     };
-    request.json(&body)
+    Ok(request.json(&body))
 }
 
 fn start(

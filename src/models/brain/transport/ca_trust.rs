@@ -147,6 +147,7 @@ async fn check_both(host: &str, expected_alert: Option<AlertDescription>) {
             } else {
                 transport
                     .post("")
+                    .unwrap()
                     .send()
                     .await
                     .is_ok_and(|response| response.status() == 204)

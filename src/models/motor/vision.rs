@@ -100,7 +100,7 @@ impl Http {
     }
 
     async fn send(&self, path: &str, body: Value) -> Result<Value, ModelError> {
-        let mut request = self.transport.post(path);
+        let mut request = self.transport.post(path)?;
         if self.anthropic {
             request = request.header("anthropic-version", "2023-06-01");
         }

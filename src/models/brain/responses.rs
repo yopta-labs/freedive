@@ -334,7 +334,7 @@ impl Codec for ResponsesCodec {
             body["reasoning"] = json!({"effort":effort});
         }
         super::verify_client_replay(&body, self.supports_store_false)?;
-        Ok(cfg.transport.post("/responses").json(&body))
+        Ok(cfg.transport.post("/responses")?.json(&body))
     }
 
     fn absorb(&self, reply: &mut Reply, mut record: Value) -> Result<bool, AttemptError> {

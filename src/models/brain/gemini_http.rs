@@ -105,7 +105,7 @@ impl Codec for Gemini {
         if !epoch.prefix.is_empty() {
             body["systemInstruction"] = json!({"parts":[{"text":epoch.prefix}]});
         }
-        Ok(cfg.transport.post("").json(&body))
+        Ok(cfg.transport.post("")?.json(&body))
     }
 
     fn absorb(&self, reply: &mut Reply, mut record: Value) -> Result<bool, AttemptError> {

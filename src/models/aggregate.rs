@@ -704,10 +704,10 @@ impl Gateway {
                         client.timeout_secs,
                         Reports::Gateway(meter),
                         || {
-                            client
+                            Ok(client
                                 .transport
-                                .post(&path)
-                                .json(&request(input, &state.lifecycle))
+                                .post(&path)?
+                                .json(&request(input, &state.lifecycle)))
                         },
                     )
                     .await

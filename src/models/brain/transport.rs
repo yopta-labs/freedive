@@ -178,7 +178,7 @@ async fn race_addresses(preferred: &[SocketAddr], other: &[SocketAddr]) -> io::R
 
 #[derive(Clone)]
 pub struct Transport {
-    client: Client,
+    client: Option<Client>,
     base: Url,
     headers: HeaderMap,
     pub(in crate::models) public_http_headers: PublicHttpHeaders,
@@ -225,10 +225,17 @@ impl Transport {
             value.set_sensitive(true);
             headers.insert(header, value);
         }
-        let client = Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|_| ModelError::Transport("Cannot initialize HTTP client".into()))?;
+        // У WebSocket свой TLS-клиент, поэтому не загружаем системные сертификаты дважды.
+        let client = if matches!(base.scheme(), "http" | "https") {
+            Some(
+                Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .build()
+                    .map_err(|_| ModelError::Transport("Cannot initialize HTTP client".into()))?,
+            )
+        } else {
+            None
+        };
         Ok(Self {
             client,
             base,
@@ -260,15 +267,17 @@ impl Transport {
         }
     }
 
-    pub fn post(&self, path: &str) -> RequestBuilder {
+    pub fn post(&self, path: &str) -> Result<RequestBuilder, ModelError> {
         let mut request = self
             .client
+            .as_ref()
+            .ok_or_else(|| ModelError::Config("HTTP request requires an HTTP endpoint".into()))?
             .post(self.url(path))
             .headers(self.headers.clone());
         for (name, value) in self.public_http_headers.iter() {
             request = request.header(name, value);
         }
-        request
+        Ok(request)
     }
 
     pub async fn connect(&self, path: &str) -> Result<Socket, ModelError> {
@@ -820,6 +829,16 @@ mod test_support {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn websocket_routes_never_initialize_an_http_client() {
+        for endpoint in ["ws://127.0.0.1:8080", "wss://example.test/live"] {
+            let ws = Transport::new(endpoint, None, "authorization").unwrap();
+            assert!(ws.websocket());
+            assert!(ws.client.is_none());
+            assert!(matches!(ws.post(""), Err(ModelError::Config(_))));
+        }
+    }
 
     #[test]
     fn realtime_errors_keep_only_recognized_status_codes() {
