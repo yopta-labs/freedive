@@ -521,28 +521,44 @@ impl WindowQuery<'_> {
     }
 }
 
+fn parse_window_id(id: &str, root: Window) -> Result<Window, DesktopError> {
+    let (digits, radix) = id
+        .strip_prefix("0x")
+        .or_else(|| id.strip_prefix("0X"))
+        .map_or((id, 10), |hex| (hex, 16));
+    Window::from_str_radix(digits, radix)
+        .ok()
+        .filter(|&xid| !digits.starts_with('+') && (2..=0x1fff_ffff).contains(&xid) && xid != root)
+        .ok_or_else(|| DesktopError::InvalidInput("Invalid X11 window ID".into()))
+}
+
 impl X11Desktop {
-    fn enumerate_windows(&self) -> Result<Vec<FocusCandidate>, DesktopError> {
+    fn existing_atom(&self, name: &[u8]) -> Result<xproto::Atom, DesktopError> {
+        Ok(self
+            .conn
+            .intern_atom(true, name)
+            .map_err(backend)?
+            .reply()
+            .map_err(backend)?
+            .atom)
+    }
+
+    fn enumerate_windows(&self, only: Option<Window>) -> Result<Vec<FocusCandidate>, DesktopError> {
         let conn = &*self.conn;
-        let intern = |name: &[u8]| -> Result<u32, DesktopError> {
-            Ok(conn
-                .intern_atom(true, name)
-                .map_err(backend)?
-                .reply()
-                .map_err(backend)?
-                .atom)
-        };
-        let Some(clients) = self.windows().client_list()? else {
+        let Some(mut clients) = self.windows().client_list()? else {
             return Err(DesktopError::Unavailable(
                 "X11 window list (_NET_CLIENT_LIST) is unavailable".into(),
             ));
         };
+        if let Some(target) = only {
+            clients.retain(|&id| id == target);
+        }
         if clients.is_empty() {
             return Ok(Vec::new());
         }
 
-        let net_wm_name = intern(b"_NET_WM_NAME")?;
-        let pill_atom = intern(PILL_ATOM)?;
+        let net_wm_name = self.existing_atom(b"_NET_WM_NAME")?;
+        let pill_atom = self.existing_atom(PILL_ATOM)?;
         let wm_name_atom: u32 = AtomEnum::WM_NAME.into();
         let wm_class_atom: u32 = AtomEnum::WM_CLASS.into();
 
@@ -605,6 +621,53 @@ impl X11Desktop {
             });
         }
         Ok(candidates)
+    }
+
+    fn activation_request(
+        &self,
+        window: Window,
+    ) -> Result<Option<xproto::ClientMessageEvent>, DesktopError> {
+        // Recheck the managed client and privacy policy without matching another window by title.
+        let candidates = self.enumerate_windows(Some(window))?;
+        if !matches!(candidates.as_slice(), [candidate] if !candidate.excluded(self.core.exclusions()))
+        {
+            return Err(DesktopError::Unavailable(
+                "X11 target window is unavailable".into(),
+            ));
+        }
+        let supported = self.existing_atom(b"_NET_SUPPORTED")?;
+        let active = self.existing_atom(b"_NET_ACTIVE_WINDOW")?;
+        if supported == x11rb::NONE || active == x11rb::NONE {
+            return Ok(None);
+        }
+        let reply = self
+            .conn
+            .get_property(false, self.root, supported, AtomEnum::ATOM, 0, 4096)
+            .map_err(backend)?
+            .reply()
+            .map_err(backend)?;
+        if reply.type_ == x11rb::NONE {
+            return Ok(None);
+        }
+        if reply.type_ != u32::from(AtomEnum::ATOM) || reply.format != 32 || reply.bytes_after != 0
+        {
+            return Err(DesktopError::Unavailable(
+                "Invalid X11 _NET_SUPPORTED".into(),
+            ));
+        }
+        if !reply
+            .value32()
+            .is_some_and(|mut atoms| atoms.any(|atom| atom == active))
+        {
+            return Ok(None);
+        }
+        // EWMH source 2 requests a user-directed switch. The WM decides whether to grant it.
+        Ok(Some(xproto::ClientMessageEvent::new(
+            32,
+            window,
+            active,
+            [2, x11rb::CURRENT_TIME, 0, 0, 0],
+        )))
     }
 
     fn send_button(&self, detail: u8, pressed: bool) -> Result<(), DesktopError> {
@@ -811,27 +874,28 @@ impl Driver for X11Desktop {
     }
     async fn list_windows(&self) -> Result<Option<Vec<FocusCandidate>>, DesktopError> {
         let desktop = self.clone();
-        tokio::task::spawn_blocking(move || desktop.enumerate_windows())
+        tokio::task::spawn_blocking(move || desktop.enumerate_windows(None))
             .await
             .map_err(|err| DesktopError::Backend(err.to_string()))?
             .map(Some)
     }
     async fn focus_window_by_id(&self, id: &str) -> Result<bool, DesktopError> {
-        let target = crate::desktop::focus::format_wmctrl_window_id(id);
-        let status = tokio::process::Command::new("wmctrl")
-            .args(["-i", "-a", &target])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .kill_on_drop(true)
-            .status()
+        let window = parse_window_id(id, self.root)?;
+        let desktop = self.clone();
+        let Some(request) = tokio::task::spawn_blocking(move || desktop.activation_request(window))
             .await
-            .map_err(|err| DesktopError::Unavailable(err.to_string()))?;
-        if !status.success() {
-            return Err(DesktopError::Backend(format!(
-                "focus_window failed: {status}"
-            )));
-        }
+            .map_err(backend)??
+        else {
+            return Ok(false);
+        };
+        // A cancelled read-only task must never dispatch a delayed focus change.
+        let mask =
+            xproto::EventMask::SUBSTRUCTURE_REDIRECT | xproto::EventMask::SUBSTRUCTURE_NOTIFY;
+        self.conn
+            .send_event(false, self.root, mask, request)
+            .map_err(backend)?
+            .check()
+            .map_err(backend)?;
         Ok(true)
     }
 }
@@ -1719,6 +1783,124 @@ mod tests {
         c.unmap_window(app)?.check()?;
         assert!(desktop.capture(BOUNDS)?.pixels().all(|p| p.0 == BLUE));
         check_windows(c, huds, true)?;
+        Ok(())
+    }
+
+    #[test]
+    fn focus_window_requires_an_exact_client_id() {
+        for id in ["43", "0x2b", "0X2B"] {
+            assert_eq!(parse_window_id(id, 42).unwrap(), 43);
+        }
+        for id in [
+            "",
+            "0",
+            "1",
+            "42",
+            "0x2a",
+            "-3",
+            "+43",
+            "0x+2b",
+            " 43",
+            "43 ",
+            "43x",
+            "0x20000000",
+            "4294967296",
+            "Notes",
+        ] {
+            assert!(
+                matches!(parse_window_id(id, 42), Err(DesktopError::InvalidInput(_))),
+                "{id:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn isolated_xvfb_ewmh_focus_request() -> XResult<()> {
+        if std::env::var(CHILD).as_deref() != Ok("focus") {
+            return run_xvfb("isolated_xvfb_ewmh_focus_request", "focus", "");
+        }
+        let (wm, _) = x11rb::connect(None)?;
+        let desktop = X11Desktop::new()?;
+        let root = desktop.root;
+        let other = client(&wm, root, b"other\0Other\0")?;
+        let target = client(&wm, root, b"editor\0Notes\0")?;
+        let unmanaged = client(&wm, root, b"editor\0Notes\0")?;
+        for win in [other, target, unmanaged] {
+            wm.change_property8(
+                PropMode::REPLACE,
+                win,
+                AtomEnum::WM_NAME,
+                AtomEnum::STRING,
+                b"Notes",
+            )?
+            .check()?;
+        }
+        let clients = wm.intern_atom(false, b"_NET_CLIENT_LIST")?.reply()?.atom;
+        let supported = wm.intern_atom(false, b"_NET_SUPPORTED")?.reply()?.atom;
+        let active = wm.intern_atom(false, b"_NET_ACTIVE_WINDOW")?.reply()?.atom;
+        wm.change_property32(
+            PropMode::REPLACE,
+            root,
+            clients,
+            AtomEnum::WINDOW,
+            &[other, target],
+        )?
+        .check()?;
+        wm.change_window_attributes(
+            root,
+            &ChangeWindowAttributesAux::new().event_mask(EventMask::SUBSTRUCTURE_REDIRECT),
+        )?
+        .check()?;
+        let before = wm.get_input_focus()?.reply()?.focus;
+        let id = target.to_string();
+        let advertise = |kind: AtomEnum, atoms: &[u32]| -> XResult<()> {
+            wm.change_property32(PropMode::REPLACE, root, supported, kind, atoms)?
+                .check()?;
+            Ok(())
+        };
+        assert!(!DesktopBackend::focus_window_by_id(&desktop, &id).await?);
+        advertise(AtomEnum::ATOM, &[clients])?;
+        assert!(!DesktopBackend::focus_window_by_id(&desktop, &id).await?);
+        advertise(AtomEnum::WINDOW, &[active])?;
+        assert!(
+            DesktopBackend::focus_window_by_id(&desktop, &id)
+                .await
+                .is_err()
+        );
+        advertise(AtomEnum::ATOM, &[clients, active])?;
+        assert!(
+            DesktopBackend::focus_window_by_id(&desktop, &unmanaged.to_string())
+                .await
+                .is_err()
+        );
+        assert!(DesktopBackend::focus_window_by_id(&desktop, &id).await?);
+        desktop.configure_exclusions(&["Notes".into()])?;
+        assert!(
+            DesktopBackend::focus_window_by_id(&desktop, &id)
+                .await
+                .is_err()
+        );
+        wm.destroy_window(other)?.check()?;
+        assert!(
+            DesktopBackend::focus_window_by_id(&desktop, &other.to_string())
+                .await
+                .is_err()
+        );
+
+        // The mock WM ignores the request. The client must not force input focus.
+        assert_eq!(wm.get_input_focus()?.reply()?.focus, before);
+        let mut messages = Vec::new();
+        while let Some(event) = wm.poll_for_event()? {
+            if let Event::ClientMessage(msg) = event {
+                messages.push(msg);
+            }
+        }
+        assert_eq!(messages.len(), 1);
+        let msg = &messages[0];
+        assert_eq!(msg.format, 32);
+        assert_eq!(msg.type_, active);
+        assert_eq!(msg.window, target);
+        assert_eq!(msg.data.as_data32(), [2, x11rb::CURRENT_TIME, 0, 0, 0]);
         Ok(())
     }
 

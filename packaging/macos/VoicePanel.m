@@ -664,7 +664,7 @@ typedef NS_ENUM(NSInteger, FDMonitorState) {
             [self report:@"Нажмите «Подключить» и подвигайте мышью. Если это не помогло, проверьте мониторинг ввода в «Служба» → «Разрешения macOS»."];
         } else if ([event[@"cause"] isEqual:@"no_progress"]) {
             detail = @"Нет прогресса";
-            [self report:@"Несколько шагов подряд не дали результата. Проверьте окно и уточните команду после паузы."];
+            [self report:@"Не удалось подтвердить активное окно или результат действия. Проверьте, что уже сделано, и выберите нужное окно перед продолжением."];
         } else if ([event[@"cause"] isEqual:@"physical_takeover"] || [event[@"cause"] isEqual:@"external_input"]) {
             detail = @"Вы перехватили управление";
         } else if ([event[@"error_pause"] isEqual:@YES]) {

@@ -589,19 +589,38 @@ impl Owner {
         if let Ok(ResultMsg::Executed { timings, .. }) = &mut result {
             timings.queued = reply.queued;
         }
-        if self.runtime.local_voice_events
-            && self.status.state == Running
+        if self.status.state == Running
             && !reply.local()
             && !reply.still
             && reply.tool.is_some()
             && self.pending.is_none()
-            && self
-                .turn
-                .as_mut()
-                .is_some_and(|turn| turn.tool_progress.record(&result, self.last.as_ref()))
+            && let Some(turn) = &mut self.turn
         {
-            // Не отправляем очередной платный запрос до паузы владельца сессии.
-            return;
+            let local = match self.command_origin {
+                Some(CommandOrigin::Cli | CommandOrigin::LocalText) => true,
+                // При прямой передаче аудио нет текстовой команды, но есть голосовой допуск.
+                Some(CommandOrigin::CommittedSpeech) | None => {
+                    self.authority.current_owner() == Some(GrantOwner::Voice)
+                }
+                _ => false,
+            };
+            let stalled = self.runtime.local_voice_events
+                && turn.tool_progress.record(&result, self.last.as_ref());
+            let refused = local
+                && self.config.execution_mode == ExecutionMode::Standard
+                && reply.origin == turn.origin
+                && matches!(
+                    &result,
+                    Err(_)
+                        | Ok(ResultMsg::Failed(_) | ResultMsg::Block(BlockOutcome::Aborted { .. }))
+                )
+                && turn
+                    .tool_progress
+                    .check_preflight(&turn.origin, &self.context.tasks);
+            if stalled || refused {
+                // Не отправляем очередной платный запрос до паузы владельца сессии.
+                return;
+            }
         }
         if let (Some(command_id), Some(brain)) = (reply.tool, &mut self.dialogue)
             && brain.connected()

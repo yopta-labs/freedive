@@ -2129,6 +2129,180 @@ fn repeat_nack(status: &ControlStatus) -> ResultMsg {
 }
 
 #[tokio::test]
+async fn cli_pauses_before_sending_a_third_preflight_refusal_to_the_model() {
+    use freedive::desktop::CheckResult::Unavailable;
+
+    for (origin, studio) in [
+        (CommandOrigin::Cli, false),
+        (CommandOrigin::LocalText, false),
+        (CommandOrigin::LocalText, true),
+        (CommandOrigin::Companion, false),
+    ] {
+        let io = Arc::new(Harness::default());
+        io.preflight.lock().unwrap().extend([Unavailable; 3]);
+        let control = ControlHandle::start_with_runtime(
+            config(),
+            io.clone(),
+            io.clone(),
+            Some(io.clone()),
+            ModelBundle {
+                decider: Arc::new(NoopDecider),
+                speech: io.clone(),
+                brain: io.clone(),
+                motor: io.clone(),
+                verify: io.clone(),
+                capabilities: io.capabilities,
+            },
+            ControlRuntime {
+                local_voice_events: studio,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let handle = control.clone();
+        let terminal = tokio::spawn(async move {
+            handle
+                .command_with_origin(origin, "test the window".into())
+                .await
+        });
+        until_inputs(&io, 2).await;
+        let press = |key: &str| {
+            Update::Ready(Action::Key {
+                chord: vec![key.to_owned()],
+            })
+        };
+        let refusal = ResultMsg::Failed("preflight_unavailable".into());
+        for (key, read) in [
+            ("Tab", Action::Inspect { target: None }),
+            ("Left", Action::Wait(Duration::from_millis(1))),
+        ] {
+            assert_eq!(brain_submit(&io, &control, press(key)).await, refusal);
+            if origin == CommandOrigin::LocalText {
+                assert!(matches!(
+                    brain_submit(&io, &control, Update::Ready(read)).await,
+                    ResultMsg::Executed { .. }
+                ));
+            }
+        }
+        if origin == CommandOrigin::Companion {
+            assert_eq!(brain_submit(&io, &control, press("Right")).await, refusal);
+            assert_eq!(control.status().await.unwrap().state, SessionState::Running);
+        } else {
+            let before = io.brain_inputs.lock().unwrap().len();
+            queue_brain_update(&io, &control, press("Right")).await;
+            let paused = until_state(&control, SessionState::Paused).await;
+            assert_eq!(paused.pause_cause, Some(PauseCause::NoProgress));
+            assert_eq!(io.brain_inputs.lock().unwrap().len(), before);
+        }
+        assert!(io.preflight.lock().unwrap().is_empty());
+        assert!(io.applied.lock().unwrap().is_empty());
+        control.stop().await.unwrap();
+        terminal.await.unwrap().unwrap();
+    }
+}
+
+#[tokio::test]
+async fn voice_run_pauses_after_three_preflight_refusals_even_in_wait_first_blocks() {
+    use freedive::desktop::CheckResult::Unavailable;
+
+    for (duplex, wait_first) in [(false, false), (true, false), (false, true)] {
+        let io = Arc::new(Harness {
+            capabilities: ModelCapabilities {
+                speech_input: true,
+                brain_audio_input: duplex,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        io.preflight.lock().unwrap().extend([Unavailable; 3]);
+        let control = io
+            .start_with_config(ControlConfig {
+                action_block_enabled: wait_first,
+                ..config()
+            })
+            .await;
+        io.microphones.lock().unwrap()[0]
+            .unbounded_send(if duplex { voiced_onset() } else { vec![3] })
+            .unwrap();
+        until_inputs(&io, 2).await;
+        assert_eq!(
+            io.brains.lock().unwrap()[0].0.command_origin,
+            (!duplex).then_some(CommandOrigin::CommittedSpeech)
+        );
+        assert_eq!(
+            control.status().await.unwrap().grant_owner,
+            Some(GrantOwner::Voice)
+        );
+        let click = ActionBlockStep::Click {
+            target: Target::Point(NormPoint { x: 0.25, y: 0.5 }),
+            button: MouseButton::Left,
+            count: 1,
+        };
+        let update = if wait_first {
+            Update::Block(ActionBlock::new(vec![ActionBlockStep::Wait { ms: 1 }, click]).unwrap())
+        } else {
+            Update::Ready(click.into())
+        };
+        for _ in 0..2 {
+            let result = brain_submit(&io, &control, update.clone()).await;
+            match result {
+                ResultMsg::Failed(reason) if !wait_first => {
+                    assert_eq!(reason, "preflight_unavailable")
+                }
+                ResultMsg::Block(BlockOutcome::Aborted {
+                    completed_steps: 1,
+                    reason,
+                    ..
+                }) if wait_first => {
+                    assert_eq!(reason, "preflight_unavailable");
+                }
+                other => panic!("unexpected preflight result: {other:?}"),
+            }
+        }
+        let before = io.brain_inputs.lock().unwrap().len();
+        queue_brain_update(&io, &control, update).await;
+        let paused = until_state(&control, SessionState::Paused).await;
+        assert_eq!(paused.pause_cause, Some(PauseCause::NoProgress));
+        assert_eq!(io.brain_inputs.lock().unwrap().len(), before);
+        assert!(io.preflight.lock().unwrap().is_empty());
+        assert!(io.applied.lock().unwrap().is_empty());
+        control.stop().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn successful_input_resets_the_cli_preflight_refusal_streak() {
+    use freedive::desktop::CheckResult::{Matched, Unavailable};
+
+    let io = Arc::new(Harness::default());
+    let control = io.start().await;
+    control.command("test the window".into()).await.unwrap();
+    until_inputs(&io, 2).await;
+    for (key, check) in [
+        ("Left", Unavailable),
+        ("Right", Unavailable),
+        ("Tab", Matched),
+        ("Left", Unavailable),
+        ("Right", Unavailable),
+    ] {
+        io.preflight.lock().unwrap().push_back(check);
+        let update = Update::Ready(Action::Key {
+            chord: vec![key.to_owned()],
+        });
+        let result = brain_submit(&io, &control, update).await;
+        if check == Matched {
+            assert!(matches!(result, ResultMsg::Executed { .. }));
+        } else {
+            assert_eq!(result, ResultMsg::Failed("preflight_unavailable".into()));
+        }
+    }
+    assert_eq!(io.applied.lock().unwrap().len(), 1);
+    assert_eq!(control.status().await.unwrap().state, SessionState::Running);
+    control.stop().await.unwrap();
+}
+
+#[tokio::test]
 async fn brain_waits_can_repeat_without_injecting_input() {
     let io = Arc::new(Harness::default());
     let control = io.start().await;

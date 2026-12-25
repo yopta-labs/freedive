@@ -15,6 +15,7 @@ use std::sync::{Mutex, RwLock};
 
 pub(super) mod accessibility;
 mod filter;
+mod focus;
 mod monitor;
 pub(crate) mod objc;
 pub(crate) mod protected;
@@ -170,6 +171,7 @@ pub struct MacDesktop {
     core: Arc<DesktopCore>,
     screens: Arc<RwLock<Vec<Screen>>>,
     input: Arc<Mutex<Input>>,
+    listed: Arc<Mutex<Option<focus::Snapshot>>>,
     prepared_monitor: Arc<Mutex<Option<monitor::Events>>>,
     capabilities: Capabilities,
 }
@@ -209,6 +211,7 @@ impl MacDesktop {
             core: Arc::default(),
             screens: Arc::new(RwLock::new(active)),
             input: Arc::default(),
+            listed: Arc::default(),
             prepared_monitor: Arc::default(),
         }
     }
@@ -682,6 +685,14 @@ impl Driver for MacDesktop {
 
     fn supports_bounded_hold(&self) -> bool {
         true
+    }
+
+    async fn list_windows(&self) -> Result<Option<Vec<FocusCandidate>>, DesktopError> {
+        focus::list(self).await.map(Some)
+    }
+
+    async fn focus_window_by_id(&self, id: &str) -> Result<bool, DesktopError> {
+        focus::activate(self, id).await
     }
 
     fn monitors(&self) -> Result<Vec<MonitorInfo>, DesktopError> {

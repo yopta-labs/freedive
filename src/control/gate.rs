@@ -15,6 +15,8 @@ impl ControlConfig {
 pub(super) const INEFFECTIVE_REASON: &str =
     "Paused after three actions without screen or focus progress";
 
+const TOOL_REFUSAL_LIMIT: usize = 3;
+
 #[derive(Default)]
 pub(super) struct ToolProgress {
     refusals: u8,
@@ -24,6 +26,24 @@ pub(super) struct ToolProgress {
 
 impl ToolProgress {
     pub fn stalled(&self) -> bool {
+        self.stalled
+    }
+
+    pub fn check_preflight(
+        &mut self,
+        origin: &ProposalOrigin,
+        tasks: &[crate::context::TaskRecord],
+    ) -> bool {
+        // Inspect и wait не создают попыток ввода и не прерывают серию отказов.
+        self.stalled |= tasks
+            .last_chunk::<TOOL_REFUSAL_LIMIT>()
+            .is_some_and(|last| {
+                last.iter().all(|task| {
+                    task.step.origin == *origin
+                        && task.effect == Effect::DesktopInput
+                        && task.refusal == Some(RefusalCode::PreflightUnavailable)
+                })
+            });
         self.stalled
     }
 
@@ -40,7 +60,7 @@ impl ToolProgress {
                     | ResultMsg::Block(BlockOutcome::Aborted { .. }))
         ) {
             self.refusals = self.refusals.saturating_add(1);
-            self.stalled |= self.refusals >= 3;
+            self.stalled |= usize::from(self.refusals) >= TOOL_REFUSAL_LIMIT;
         } else {
             self.refusals = 0;
             if let Some(frame) = frame {

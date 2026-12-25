@@ -3697,6 +3697,276 @@ async fn desktop_chat_rejects_multiple_actions_against_one_screenshot() {
 }
 
 #[tokio::test]
+async fn desktop_chat_stops_before_entering_data_when_focus_is_unconfirmed() {
+    use freedive::{control::Evidence, models::Verdict};
+
+    for result in [
+        ResultMsg::Failed("no matching window".into()),
+        ResultMsg::Verified(Evidence {
+            observation_id: 2,
+            elapsed: Duration::ZERO,
+            verdict: Verdict::Contradicted {
+                reason: "Wrong window".into(),
+            },
+        }),
+        ResultMsg::Verified(Evidence {
+            observation_id: 2,
+            elapsed: Duration::ZERO,
+            verdict: Verdict::Uncertain {
+                reason: "Window unavailable".into(),
+            },
+        }),
+        executed(),
+    ] {
+        let listener = bind().await;
+        let mut profile = profile(&listener, "openai-compat");
+        profile.model = Some("openai/gpt-6-luna".into());
+        let model = brain::build(&profile, None).unwrap();
+        let server = tokio::spawn(async move {
+            let first = Request::read(&listener).await;
+            let body = first.json();
+            let system = body["messages"][0]["content"].as_str().unwrap();
+            assert!(system.contains("focus_window") && system.contains("confirmed focus"));
+            first.chat(&[chat_tool("focus", "semantic_action", r#"{"intent":"FOCUS_WINDOW","target":"Поездки","expected_effect":"Окно активно"}"#)], "tool_calls").await;
+        });
+        let inputs = vec![
+            frame(1, 64, 64),
+            BrainInput::Text("Заполни окно Поездки".into()),
+            frame(2, 64, 64),
+            feedback("focus", result),
+        ];
+        let events = model
+            .open(context(), stream::iter(inputs).boxed())
+            .collect::<Vec<_>>()
+            .await;
+        server.await.unwrap();
+        assert!(matches!(events.last(), Some(Err(ModelError::NoProgress))));
+    }
+}
+
+#[tokio::test]
+async fn desktop_chat_shares_only_the_clipped_bounds_and_cannot_type_over_a_blocked_click() {
+    let listener = bind().await;
+    let mut profile = profile(&listener, "openai-compat");
+    profile.model = Some("openai/gpt-6-luna".into());
+    let model = brain::build(&profile, None).unwrap();
+    let server = tokio::spawn(async move {
+        let first = Request::read(&listener).await;
+        let body = first.json().to_string();
+        assert!(body.contains("x=0.000..0.500, y=0.200..1.000"));
+        assert!(!body.contains("PRIVATE"));
+        first
+            .chat(
+                &[chat_tool(
+                    "first",
+                    "click",
+                    r#"{"target":{"point":{"x":0.76,"y":0.4}}}"#,
+                )],
+                "tool_calls",
+            )
+            .await;
+        Request::read(&listener)
+            .await
+            .chat(
+                &[chat_tool("wrong", "text", r#"{"text":"UT482"}"#)],
+                "tool_calls",
+            )
+            .await;
+    });
+    let mut start = frame(1, 101, 101);
+    if let BrainInput::Observation { observation, .. } = &mut start {
+        observation.bounds.x = -100;
+        observation.active_window = Some(freedive::desktop::WindowInfo {
+            id: "PRIVATE-ID".into(),
+            app: Some("PRIVATE-APP".into()),
+            title: "PRIVATE-TITLE".into(),
+            bounds: Some(Rect {
+                x: -115,
+                y: 20,
+                width: 66,
+                height: 110,
+            }),
+            editable: None,
+        });
+    }
+    let inputs = vec![
+        start,
+        BrainInput::Text("Заполни окно Поездки".into()),
+        feedback("first", ResultMsg::Failed("preflight_unavailable".into())),
+    ];
+    let events = model
+        .open(context(), stream::iter(inputs).boxed())
+        .collect::<Vec<_>>()
+        .await;
+    server.await.unwrap();
+    assert!(matches!(events.last(), Some(Err(ModelError::NoProgress))));
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, Ok(BrainEvent::Update { .. })))
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn desktop_chat_only_suggests_focusing_another_window_for_a_blocked_click() {
+    for (name, args, reason, offer_focus) in [
+        (
+            "click",
+            r#"{"target":{"point":{"x":0.76,"y":0.4}}}"#,
+            "preflight_unavailable",
+            true,
+        ),
+        (
+            "text",
+            r#"{"text":"UT482"}"#,
+            "preflight_unavailable",
+            false,
+        ),
+        (
+            "click",
+            r#"{"target":{"point":{"x":0.76,"y":0.4}}}"#,
+            "policy_denied",
+            false,
+        ),
+    ] {
+        let listener = bind().await;
+        let mut profile = profile(&listener, "openai-compat");
+        profile.model = Some("openai/gpt-6-luna".into());
+        let model = brain::build(&profile, None).unwrap();
+        let server = tokio::spawn(async move {
+            Request::read(&listener)
+                .await
+                .chat(&[chat_tool("entry", name, args)], "tool_calls")
+                .await;
+            let retry = Request::read(&listener).await;
+            let body = retry.json();
+            let message = body["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|m| m["tool_call_id"] == "entry")
+                .unwrap();
+            let payload: Value =
+                serde_json::from_str(message["content"].as_str().unwrap()).unwrap();
+            assert_eq!(payload["status"], "failed");
+            assert_eq!(payload["reason"], reason);
+            if offer_focus {
+                let tools = body["tools"].as_array().unwrap();
+                assert_eq!(tools.len(), 1);
+                assert_eq!(tools[0]["function"]["name"], "semantic_action");
+                assert_eq!(
+                    tools[0]["function"]["parameters"]["properties"]["intent"]["enum"],
+                    json!(["focus_window"])
+                );
+                let hint = payload["guidance"].as_str().unwrap();
+                for phrase in [
+                    "Do not retry",
+                    "semantic_action",
+                    "focus_window",
+                    "confirmed focus",
+                ] {
+                    assert!(hint.contains(phrase));
+                }
+                retry.chat(&[chat_tool("focus", "semantic_action", r#"{"intent":"focus_window","target":"Поездки","expected_effect":"Окно активно"}"#)], "tool_calls").await;
+            } else {
+                assert!(payload.get("guidance").is_none());
+                retry.chat(&[json!({"content":"stopped"})], "stop").await;
+            }
+        });
+        let events = run(
+            &*model,
+            vec![
+                frame(1, 64, 64),
+                BrainInput::Text("Заполни окно Поездки".into()),
+                feedback("entry", ResultMsg::Failed(reason.into())),
+            ],
+        )
+        .await;
+        assert_eq!(
+            events.iter().any(|e| matches!(e,BrainEvent::Update { update: Update::SemanticAction { intent,target,.. },.. } if intent=="focus_window" && target=="Поездки")),
+            offer_focus
+        );
+        server.await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn desktop_chat_stops_repeated_submission_after_field_is_cleared() {
+    use freedive::{control::Evidence, models::Verdict};
+
+    let listener = bind().await;
+    let mut profile = profile(&listener, "openai-compat");
+    profile.model = Some("openai/gpt-6-luna".into());
+    let model = brain::build(&profile, None).unwrap();
+    let server = tokio::spawn(async move {
+        for (id, name, args) in [
+            ("entry", "text", r#"{"text":"UT482"}"#),
+            (
+                "save",
+                "click",
+                r#"{"target":{"point":{"x":0.66,"y":0.44}}}"#,
+            ),
+            (
+                "field",
+                "click",
+                r#"{"target":{"point":{"x":0.77,"y":0.35}}}"#,
+            ),
+            ("reentry", "text", r#"{"text":"UT482"}"#),
+            (
+                "again",
+                "click",
+                r#"{"target":{"point":{"x":0.661,"y":0.441}}}"#,
+            ),
+        ] {
+            let request = Request::read(&listener).await;
+            if id == "field" {
+                assert!(
+                    request
+                        .json()
+                        .to_string()
+                        .contains("Do not enter or submit the same value again")
+                );
+            }
+            request
+                .chat(&[chat_tool(id, name, args)], "tool_calls")
+                .await;
+        }
+    });
+    let inputs = vec![
+        frame(1, 64, 64),
+        BrainInput::Text("Перенеси номер рейса и сохрани".into()),
+        feedback("entry", executed()),
+        feedback(
+            "save",
+            ResultMsg::Verified(Evidence {
+                observation_id: 2,
+                verdict: Verdict::Confirmed {
+                    reason: "Region changed".into(),
+                },
+                elapsed: Duration::ZERO,
+            }),
+        ),
+        feedback("field", executed()),
+        feedback("reentry", executed()),
+    ];
+    let events = model
+        .open(context(), stream::iter(inputs).boxed())
+        .collect::<Vec<_>>()
+        .await;
+    server.await.unwrap();
+    assert!(matches!(events.last(), Some(Err(ModelError::NoProgress))));
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, Ok(BrainEvent::Update { .. })))
+            .count(),
+        4
+    );
+}
+
+#[tokio::test]
 async fn desktop_chat_stops_a_second_click_on_a_disappearing_control() {
     use freedive::{control::Evidence, models::Verdict};
 

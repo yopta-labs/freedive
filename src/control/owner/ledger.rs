@@ -120,18 +120,20 @@ impl Owner {
     }
 
     pub(super) fn open_attempt(&mut self, reply: &Destination, update: &Update) {
+        if self.config.execution_mode == ExecutionMode::DryRun {
+            return;
+        }
+        // Блок с первым шагом wait тоже получает собственный номер до попытки ввода.
+        let step_index = self.block.as_ref().map_or(0, block::BlockRun::index);
+        if step_index == 0 {
+            self.next_proposal += 1;
+        }
         let mut effect = effect(update);
-        if !effect.requires_execution_authority()
-            || self.config.execution_mode == ExecutionMode::DryRun
-        {
+        if !effect.requires_execution_authority() {
             return;
         }
         if self.binding.kind != SurfaceKind::Native && effect.is_actuation() {
             effect = Effect::ExternalInput;
-        }
-        let step_index = self.block.as_ref().map_or(0, block::BlockRun::index);
-        if step_index == 0 {
-            self.next_proposal += 1;
         }
         let step = StepRef {
             origin: reply.origin.clone(),

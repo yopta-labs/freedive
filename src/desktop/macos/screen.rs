@@ -397,7 +397,7 @@ pub(super) fn bundle_id(pid: i32) -> Option<String> {
     }
 }
 
-fn window_rect(dict: CFRef) -> Option<CGRect> {
+pub(super) fn window_rect(dict: CFRef) -> Option<CGRect> {
     unsafe {
         let value = CFDictionaryGetValue(dict, window::kCGWindowBounds.cast());
         let mut rect = CGRect::default();

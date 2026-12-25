@@ -1,5 +1,7 @@
 //! Bounded requests share admission, usage settlement and record framing.
 //! HTTP brains also share one transcript, tool and retry lifecycle.
+mod submission;
+
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
@@ -340,6 +342,7 @@ struct Transcript {
     messages: Vec<Value>,
     pending: Vec<Call>,
     readback: Option<Box<Readback>>,
+    submission: submission::Guard,
     finish_rule: FinishOnSuccess,
     results: Vec<Value>,
     scene: Scene,
@@ -394,7 +397,36 @@ struct Turn<'a> {
     image: Option<String>,
     scene: Scene,
     live: Option<String>,
+    focus_only: bool,
     owner: Option<(&'a ExchangeContext, &'a ResponseBinding)>,
+}
+
+fn blocked_click(name: &str, result: &ResultMsg) -> bool {
+    name == "click"
+        && matches!(result, ResultMsg::Failed(reason) if reason == "preflight_unavailable")
+}
+
+fn visible_window(observation: &crate::desktop::Observation) -> Option<String> {
+    use crate::desktop::NormPoint;
+    let active = observation.active_window.as_ref()?.bounds?;
+    let frame = observation.bounds;
+    let end = |origin: i32, size: u32| origin.checked_add_unsigned(size.checked_sub(1)?);
+    let x = active.x.max(frame.x);
+    let y = active.y.max(frame.y);
+    let right = end(active.x, active.width)?.min(end(frame.x, frame.width)?);
+    let bottom = end(active.y, active.height)?.min(end(frame.y, frame.height)?);
+    if right <= x || bottom <= y {
+        return None;
+    }
+    let a = NormPoint::from_pixel(frame, x, y).ok()?;
+    let b = NormPoint::from_pixel(frame, right, bottom).ok()?;
+    if a.x == 0.0 && a.y == 0.0 && b.x == 1.0 && b.y == 1.0 {
+        return None;
+    }
+    Some(format!(
+        "Active window on this screenshot: x={:.3}..{:.3}, y={:.3}..{:.3}. Input outside this window is blocked. To switch to a different visible window requested by the user, first call semantic_action with intent focus_window and its exact visible name. Coordinates always refer to the full screenshot.",
+        a.x, b.x, a.y, b.y
+    ))
 }
 
 // Owner learns the installed HTTP epoch through EpochStarted. This can update
@@ -495,6 +527,7 @@ impl Transcript {
             self.epoch.abort_staged();
             self.pending.clear();
             self.readback = None;
+            self.submission = submission::Guard::default();
             self.finish_rule = FinishOnSuccess::Never;
             self.results.clear();
             self.generation = Some(generation);
@@ -586,6 +619,7 @@ impl Transcript {
         if installed || rotated {
             self.still = config.still;
             self.readback = None;
+            self.submission = submission::Guard::default();
             self.messages.clear();
             self.completed = 0;
             self.replay_bytes = self.projection.as_ref().map_or(0, |s| s.summary.len());
@@ -607,6 +641,7 @@ impl Transcript {
 
     fn commit(&mut self) {
         self.readback = None;
+        self.submission = submission::Guard::default();
         if self.response.is_some() {
             let items = &self.messages[self.completed..];
             self.replay_bytes += serde_json::to_vec(items).expect("JSON values").len();
@@ -670,7 +705,29 @@ impl Transcript {
             );
         let mut payload = result.wire_payload();
         if desktop_chat {
+            let submitted = self.submission.settle(result);
+            if next.name == "semantic_action"
+                && !matches!(
+                    result,
+                    ResultMsg::Verified(Evidence {
+                        verdict: Verdict::Confirmed { .. },
+                        ..
+                    }) | ResultMsg::Planned { .. }
+                        | ResultMsg::Nack { .. }
+                )
+                && next.args()?["intent"]
+                    .as_str()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("focus_window"))
+            {
+                // После неподтверждённого переключения ввод мог бы попасть в исходное окно.
+                return Err(ModelError::NoProgress);
+            }
             match result {
+                _ if blocked_click(&next.name, result) => {
+                    payload["guidance"] = json!(
+                        "The click was blocked because its target could not be verified. Do not retry it. If the user asked to work in a different visible window, call semantic_action once with intent focus_window, target set to its exact visible window title or app name, and expected_effect describing the focus change. Check the new screenshot and confirmed focus before any input. If the target is unclear, unavailable or already active, stop and ask the user to focus it."
+                    );
+                }
                 ResultMsg::Executed { .. } if next.name == "inspect" => {
                     payload["status"] = json!("observed");
                     payload["guidance"] = json!(
@@ -682,7 +739,11 @@ impl Transcript {
                     ..
                 }) => {
                     payload["status"] = json!("step_confirmed");
-                    if next.name == "click" && !finish {
+                    if submitted && !finish {
+                        payload["guidance"] = json!(
+                            "You entered text and just acted on it. Check the current screen for the saved item, including any list below the form. A field that clears after saving can indicate success. Do not enter or submit the same value again. If the task is complete, answer now without tools. If uncertain, report what remains unconfirmed."
+                        );
+                    } else if next.name == "click" && !finish {
                         payload["guidance"] = json!(
                             "Only this click is confirmed. Opening a record does not change it. Check its identifier and each requested value on the new screen. If the requested text field now has focus, use the text tool immediately. Complete any remaining steps before saving or reporting success."
                         );
@@ -777,7 +838,17 @@ impl<C: Codec> Client<C> {
         let cfg = &self.config;
         let epoch = &history.epoch;
         let mut tools = declarations_for_mode(cfg.motor, epoch.mode(), cfg.blocks, cfg.still);
-        if C::CHAT && epoch.mode() != crate::control::ExecutionMode::Guide {
+        if turn.focus_only {
+            tools.retain(|d| d["name"] == "semantic_action");
+            for tool in &mut tools {
+                tool["description"] = json!(
+                    "Focus the visible window requested by the user before sending input. If unsure, ask the user to select it instead."
+                );
+                tool["parameters"]["properties"]["intent"]["enum"] = json!(["focus_window"]);
+                tool["parameters"]["properties"]["target"]["description"] =
+                    json!("Exact visible window title or application name.");
+            }
+        } else if C::CHAT && epoch.mode() != crate::control::ExecutionMode::Guide {
             tools::allow_finish_on_success(&mut tools);
         }
         let mut messages: Vec<_> = history
@@ -911,6 +982,12 @@ impl<C: Codec> Client<C> {
                 config.still,
             ) {
                 Ok((updates, finish)) => {
+                    if turn.focus_only
+                        && !updates.is_empty()
+                        && !matches!(updates.as_slice(), [Update::SemanticAction { intent, .. }] if intent.eq_ignore_ascii_case("focus_window"))
+                    {
+                        return Err(ModelError::NoProgress);
+                    }
                     let (code, reason) = if desktop && reply.calls.len() > 1 {
                         (
                             "MULTIPLE_CALLS",
@@ -968,6 +1045,9 @@ impl<C: Codec> Client<C> {
                 }
             }
         };
+        if desktop {
+            history.submission.stage(&updates)?;
+        }
         history.epoch.accepted(events).await?;
         turn.check_response(&history.epoch)?;
         history.readback = if desktop {
@@ -1127,6 +1207,9 @@ impl<C: Codec> Brain for Client<C> {
                     items,
                     image: None,
                     scene: history.scene,
+                    focus_only: C::CHAT
+                        && client.config.desktop_chat()
+                        && matches!((&item,history.pending.as_slice()), (BrainInput::ToolResult{result,..},[call]) if blocked_click(&call.name,result)),
                     live: snapshot
                         .as_ref()
                         .and_then(|s| live_context(&s.handover.live, &item)),
@@ -1136,6 +1219,21 @@ impl<C: Codec> Brain for Client<C> {
                 };
                 if let Some((o, revision)) = screen.take() {
                     history.epoch.offer(&o, revision, &mut turn.scene);
+                    if C::CHAT
+                        && client.config.desktop_chat()
+                        && matches!(
+                            history.epoch.mode(),
+                            crate::control::ExecutionMode::Standard
+                                | crate::control::ExecutionMode::StepConfirm
+                        )
+                        && let Some(hint) = visible_window(&o)
+                    {
+                        let context = turn.live.get_or_insert_default();
+                        if !context.is_empty() {
+                            context.push('\n');
+                        }
+                        context.push_str(&hint);
+                    }
                     let jpeg = media::jpeg(o.frame, client.config.vision.vision_max_edge).await?;
                     if C::CHAT && client.config.desktop_chat() {
                         turn.add_labels(&jpeg).await;
@@ -1634,6 +1732,7 @@ pub(in crate::models) mod tests {
             image: Some("first-frame".into()),
             scene: Scene::default(),
             live: None,
+            focus_only: false,
             owner: None,
         };
         let body = |history: &Transcript, turn: &Turn| {
