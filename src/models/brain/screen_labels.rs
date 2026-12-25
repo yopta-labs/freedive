@@ -5,13 +5,26 @@ pub(in crate::models) struct Label {
     pub hint: bool,
 }
 
+#[derive(Default)]
+pub(in crate::models) struct Readout {
+    pub shared: Vec<Label>,
+    private: Vec<Label>,
+}
+
+impl Readout {
+    pub fn local_labels(&self) -> impl Iterator<Item = &Label> {
+        self.shared.iter().chain(&self.private)
+    }
+}
+
 #[cfg(not(target_os = "macos"))]
 pub(in crate::models) async fn recognize(
     _jpeg: String,
     _objective: Option<&str>,
     _numbered: bool,
-) -> Vec<Label> {
-    Vec::new()
+    _check_drag: bool,
+) -> Readout {
+    Readout::default()
 }
 
 #[cfg(target_os = "macos")]
@@ -24,7 +37,7 @@ mod vision {
     use base64::{Engine, engine::general_purpose::STANDARD};
     use tokio::{sync::Mutex, time::Instant};
 
-    use super::Label;
+    use super::{Label, Readout};
 
     const MAX_BASE64_BYTES: usize = 4 * 1024 * 1024;
     const MAX_LABELS: usize = 48;
@@ -64,12 +77,13 @@ mod vision {
         jpeg: String,
         objective: Option<&str>,
         numbered: bool,
-    ) -> Vec<Label> {
+        check_drag: bool,
+    ) -> Readout {
         if jpeg.is_empty() || jpeg.len() > MAX_BASE64_BYTES {
-            return Vec::new();
+            return Readout::default();
         }
         let Ok(mut started) = WORKER_STARTED.try_lock() else {
-            return Vec::new();
+            return Readout::default();
         };
         let budget_ms = match (numbered, *started) {
             (true, false) => 1600,
@@ -93,11 +107,11 @@ mod vision {
             recognize_bytes(&bytes, remaining)
         });
         match tokio::time::timeout_at(deadline, &mut job).await {
-            Ok(Ok(raw)) => collect_labels(&raw, objective),
-            Ok(Err(_)) => Vec::new(),
+            Ok(Ok(raw)) => readout(&raw, objective, check_drag),
+            Ok(Err(_)) => Readout::default(),
             Err(_) => {
                 job.abort();
-                Vec::new()
+                Readout::default()
             }
         }
     }
@@ -166,14 +180,14 @@ mod vision {
         })
     }
 
-    fn collect_labels(raw: &[RawLabel], objective: Option<&str>) -> Vec<Label> {
+    fn readout(raw: &[RawLabel], objective: Option<&str>, check_drag: bool) -> Readout {
         let words: Vec<_> = objective
             .filter(|s| s.len() <= MAX_OBJECTIVE_BYTES)
             .unwrap_or_default()
             .split_whitespace()
             .collect();
         let mut budget = MAX_TEXT_BYTES;
-        let mut labels = Vec::new();
+        let mut labels = Readout::default();
         for hint in [false, true] {
             if hint && words.is_empty() {
                 break;
@@ -194,21 +208,27 @@ mod vision {
                     continue;
                 };
                 let text = raw_text.trim();
-                if text.is_empty()
-                    || text.len() > budget
-                    || raw_text.chars().any(char::is_control)
-                    || (hint && !mentioned(text, &words))
-                {
+                if text.is_empty() || raw_text.chars().any(char::is_control) {
                     continue;
                 }
-                budget -= text.len();
-                labels.push(Label {
+                let label = || Label {
                     text: text.to_owned(),
                     x: item.x,
                     y: item.y,
                     hint,
-                });
-                if labels.len() == MAX_LABELS || budget == 0 {
+                };
+                if hint && !mentioned(text, &words) {
+                    if check_drag && labels.private.len() < MAX_LABELS {
+                        labels.private.push(label());
+                    }
+                    continue;
+                }
+                if text.len() > budget {
+                    continue;
+                }
+                budget -= text.len();
+                labels.shared.push(label());
+                if labels.shared.len() == MAX_LABELS || budget == 0 {
                     return labels;
                 }
             }
@@ -219,6 +239,24 @@ mod vision {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        fn collect_labels(raw: &[RawLabel], objective: Option<&str>) -> Vec<Label> {
+            readout(raw, objective, false).shared
+        }
+
+        #[test]
+        fn local_drag_check_never_expands_the_shared_hints() {
+            let entries = [weak("Афиша"), weak("чужое"), weak("Новая"), raw(b"Board")];
+            let task = Some("Перетащи карточку афиши в колонку Новая");
+            let public = collect_labels(&entries, task);
+            let local = readout(&entries, task, true);
+            assert_eq!(local.local_labels().count(), 4);
+            let names =
+                |labels: &[Label]| labels.iter().map(|l| l.text.clone()).collect::<Vec<_>>();
+            assert_eq!(names(&public), ["Board", "Новая"]);
+            assert_eq!(names(&public), names(&local.shared));
+            assert_eq!(readout(&entries, task, false).local_labels().count(), 2);
+        }
 
         fn raw(text: &[u8]) -> RawLabel {
             let mut item = RawLabel {

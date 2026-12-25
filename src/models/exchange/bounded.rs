@@ -1,5 +1,6 @@
 //! Bounded requests share admission, usage settlement and record framing.
 //! HTTP brains also share one transcript, tool and retry lifecycle.
+mod card_drag;
 mod numbered_rows;
 mod submission;
 
@@ -393,6 +394,7 @@ struct Turn<'a> {
     items: Vec<Value>,
     image: Option<String>,
     rows: Option<numbered_rows::Check>,
+    drag: Option<card_drag::Check>,
     scene: Scene,
     live: Option<String>,
     focus_only: bool,
@@ -460,12 +462,17 @@ impl Turn<'_> {
             && mode == crate::control::ExecutionMode::Standard
             && !self.after_action
             && objective.and_then(numbered_rows::single_target).is_some();
-        let labels = crate::models::brain::screen_labels::recognize(
+        let source = objective.and_then(card_drag::source);
+        let readout = crate::models::brain::screen_labels::recognize(
             jpeg.to_owned(),
             objective,
             require_read,
+            source.is_some(),
         )
         .await;
+        self.drag =
+            source.and_then(|title| card_drag::Check::from_labels(&title, readout.local_labels()));
+        let labels = readout.shared;
         if require_read && !labels.iter().any(|l| !l.hint) {
             return Err(ModelError::NoProgress);
         }
@@ -970,7 +977,8 @@ impl<C: Codec> Client<C> {
                 }
             })?;
             let delta = &C::text(&reply)[offset..];
-            if !delta.is_empty() {
+            // Текст о переносе можно показать только после проверки источника.
+            if !delta.is_empty() && turn.drag.is_none() {
                 turn.check_response(&history.epoch)?;
                 events.emit(BrainEvent::TextDelta(delta.into())).await?;
             }
@@ -1055,6 +1063,13 @@ impl<C: Codec> Client<C> {
                             "WRONG_ROW",
                             "Nothing was executed. This click matches a different numbered row. Verify the requested number and the control aligned with it on the current screenshot. If uncertain, stop and ask.",
                         )
+                    } else if let Some(check) = &mut turn.drag
+                        && check.needs_retry(&updates)?
+                    {
+                        (
+                            "WRONG_DRAG_SOURCE",
+                            "Nothing was moved. The drag appears to start on a different card. Check the title and row on the current screenshot. Only submit a corrected drag from the requested card. If unsure, make no tool call. Do not claim completion.",
+                        )
                     } else if desktop && history.submission.blocks_input(&updates) {
                         (
                             "CHECK_FIELD",
@@ -1083,9 +1098,8 @@ impl<C: Codec> Client<C> {
                         break (reply.calls, updates, finish, reply.text);
                     };
                     recovery.retry(match code {
-                        "DUPLICATE_CLICK" | "UNCHANGED_SCREEN" | "CHECK_FIELD" | "WRONG_ROW" => {
-                            ModelError::NoProgress
-                        }
+                        "DUPLICATE_CLICK" | "UNCHANGED_SCREEN" | "CHECK_FIELD" | "WRONG_ROW"
+                        | "WRONG_DRAG_SOURCE" => ModelError::NoProgress,
                         _ => ModelError::Protocol(code.into()),
                     })?;
                     let feedback = json!({
@@ -1124,6 +1138,9 @@ impl<C: Codec> Client<C> {
         }
         history.epoch.accepted(events).await?;
         turn.check_response(&history.epoch)?;
+        if turn.drag.is_some() && updates.is_empty() && !text.is_empty() {
+            events.emit(BrainEvent::TextDelta(text.clone())).await?;
+        }
         history.readback = if desktop {
             Readback::pending(turn.image.as_deref(), &updates, last_click)
         } else {
@@ -1281,6 +1298,7 @@ impl<C: Codec> Brain for Client<C> {
                     items,
                     image: None,
                     rows: None,
+                    drag: None,
                     scene: history.scene,
                     after_action: matches!(&item, BrainInput::ToolResult { .. }),
                     inspection_rejected: false,
@@ -1387,6 +1405,7 @@ pub(in crate::models) mod tests {
             items: vec![],
             image: None,
             rows: None,
+            drag: None,
             scene: Scene::default(),
             live: None,
             focus_only: false,
@@ -1874,6 +1893,7 @@ pub(in crate::models) mod tests {
             items: vec![client.codec.user("first")],
             image: Some("first-frame".into()),
             rows: None,
+            drag: None,
             scene: Scene::default(),
             live: None,
             focus_only: false,
@@ -1906,6 +1926,86 @@ pub(in crate::models) mod tests {
         );
         assert_eq!(second.to_string().matches("input_image").count(), 1);
         assert!(!second.to_string().contains("first-frame"));
+    }
+
+    #[tokio::test]
+    async fn a_refused_drag_cannot_stream_a_false_completion_or_act_on_a_second_card() {
+        use crate::models::brain::screen_labels::Label;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut p = profile("openai-compat", &listener);
+        p.model = Some("openai/gpt-6-luna".into());
+        let client =
+            brain::chat::Chat::new_with_motor(&p, None, MotorMode::Direct, Vision::default())
+                .unwrap();
+        let ctx = context();
+        let stream = output(ctx.clone(), move |events| async move {
+            let mut history = Transcript::default();
+            let handover =
+                SessionContext::default().handover(CapabilityRole::Brain, ExecutionMode::Standard);
+            history
+                .epoch
+                .install(&ctx, Arc::new(handover.snapshot), SessionMemory::default());
+            let rows = [
+                ("North", 0.30),
+                ("One", 0.34),
+                ("South", 0.45),
+                ("Two", 0.49),
+            ]
+            .map(|(text, y)| Label {
+                text: text.to_owned(),
+                x: 0.16,
+                y,
+                hint: false,
+            });
+            let task = "Drag card South to Done";
+            let turn = Turn {
+                items: vec![client.codec.user(task)],
+                image: Some("sample".into()),
+                rows: None,
+                drag: Some(card_drag::Check::from_labels("south", rows.iter()).unwrap()),
+                scene: Scene::default(),
+                live: None,
+                focus_only: false,
+                after_action: false,
+                inspection_rejected: false,
+                owner: None,
+            };
+            client
+                .respond(
+                    &ctx,
+                    &mut history,
+                    turn,
+                    &BrainInput::Text(task.into()),
+                    &events,
+                )
+                .await
+        });
+        let server = async {
+            let args = json!({"from":{"point":{"x":0.16,"y":0.32}},"to":{"point":{"x":0.55,"y":0.45}},"finish_on_success":true});
+            let tool = json!({"id":"c1","index":0,"type":"function","function":{"name":"drag","arguments":args.to_string()}});
+            reply(&listener,&[json!({"choices":[{"finish_reason":"tool_calls","delta":{"content":"Moving","tool_calls":[tool]}}]})]).await;
+            reply(
+                &listener,
+                &[json!({"choices":[{"finish_reason":"stop","delta":{"content":"Moved."}}]})],
+            )
+            .await
+        };
+        let (events, body) = tokio::join!(stream.collect::<Vec<_>>(), server);
+        let result = body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["role"] == "tool")
+            .unwrap();
+        let feedback: Value = serde_json::from_str(result["content"].as_str().unwrap()).unwrap();
+        assert_eq!(feedback["code"], "WRONG_DRAG_SOURCE");
+        assert_eq!(feedback["executed"], false);
+        assert!(matches!(events.last(), Some(Err(ModelError::NoProgress))));
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, Ok(BrainEvent::TextDelta(_) | BrainEvent::Update { .. })))
+        );
     }
 
     #[tokio::test]
