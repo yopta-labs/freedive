@@ -3892,6 +3892,55 @@ async fn desktop_chat_only_suggests_focusing_another_window_for_a_blocked_click(
     }
 }
 
+fn offers_session_stop(request: &Request) -> bool {
+    request.json()["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|tool| tool["function"]["name"] == "stop")
+}
+
+#[tokio::test]
+async fn desktop_chat_offers_stop_again_on_the_next_command_after_a_click() {
+    let listener = bind().await;
+    let mut profile = profile(&listener, "openai-compat");
+    profile.model = Some("qwen/qwen4-35b-a3b".into());
+    let model = brain::build(&profile, None).unwrap();
+    let server = tokio::spawn(async move {
+        let click = Request::read(&listener).await;
+        let mut offered = vec![offers_session_stop(&click)];
+        click
+            .chat(
+                &[chat_tool(
+                    "favorite",
+                    "click",
+                    r#"{"target":{"point":{"x":0.8,"y":0.62}}}"#,
+                )],
+                "tool_calls",
+            )
+            .await;
+        for answer in ["Добавлено в избранное", "Следующая команда"]
+        {
+            let request = Request::read(&listener).await;
+            offered.push(offers_session_stop(&request));
+            request.chat(&[json!({"content":answer})], "stop").await;
+        }
+        offered
+    });
+    run(
+        &*model,
+        vec![
+            frame(1, 64, 64),
+            BrainInput::Text("Добавь коллекцию в избранное".into()),
+            frame(2, 64, 64),
+            feedback("favorite", executed()),
+            BrainInput::Text("Что у меня в избранном?".into()),
+        ],
+    )
+    .await;
+    assert_eq!(server.await.unwrap(), [true, false, true]);
+}
+
 #[tokio::test]
 async fn desktop_chat_does_not_suggest_exiting_after_save_but_still_honors_stop() {
     let listener = bind().await;
@@ -3910,13 +3959,7 @@ async fn desktop_chat_does_not_suggest_exiting_after_save_but_still_honors_stop(
             ("exit", "stop", "{}"),
         ] {
             let request = Request::read(&listener).await;
-            offered.push(
-                request.json()["tools"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|tool| tool["function"]["name"] == "stop"),
-            );
+            offered.push(offers_session_stop(&request));
             request
                 .chat(&[chat_tool(id, name, args)], "tool_calls")
                 .await;
@@ -3934,7 +3977,7 @@ async fn desktop_chat_does_not_suggest_exiting_after_save_but_still_honors_stop(
         ],
     )
     .await;
-    assert_eq!(server.await.unwrap(), [true, true, false]);
+    assert_eq!(server.await.unwrap(), [true, false, false]);
     assert!(events.iter().any(|event| matches!(
         event,
         BrainEvent::Update {
@@ -3970,13 +4013,11 @@ async fn desktop_chat_keeps_a_spoken_confirmation_out_of_a_focused_save_button()
             let request = Request::read(&listener).await;
             let body = request.json();
             let tools = body["tools"].as_array().unwrap();
-            for name in ["text", "stop"] {
-                assert_eq!(
-                    tools.iter().any(|tool| tool["function"]["name"] == name),
-                    allowed,
-                    "{name}"
-                );
-            }
+            assert!(!offers_session_stop(&request));
+            assert_eq!(
+                tools.iter().any(|tool| tool["function"]["name"] == "text"),
+                allowed
+            );
             if !allowed {
                 assert!(
                     !tools

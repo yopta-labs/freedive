@@ -398,6 +398,7 @@ struct Turn<'a> {
     scene: Scene,
     live: Option<String>,
     focus_only: bool,
+    after_action: bool,
     owner: Option<(&'a ExchangeContext, &'a ResponseBinding)>,
 }
 
@@ -850,11 +851,13 @@ impl<C: Codec> Client<C> {
             }
         } else if C::CHAT && epoch.mode() != crate::control::ExecutionMode::Guide {
             tools::allow_finish_on_success(&mut tools);
+            if cfg.desktop_chat() && turn.after_action {
+                // Завершение шага не должно подсказывать модели остановку всего сеанса.
+                tools.retain(|d| d["name"] != "stop");
+            }
             if cfg.desktop_chat() && history.submission.needs_field() {
-                // После отправки формы не предлагаем печатать ответ на кнопке или завершать сеанс.
-                tools.retain(|d| {
-                    !matches!(d["name"].as_str(), Some("text" | "action_block" | "stop"))
-                });
+                // Пробелы в ответе модели могут нажать кнопку, оставшуюся в фокусе после отправки.
+                tools.retain(|d| !matches!(d["name"].as_str(), Some("text" | "action_block")));
             }
         }
         let mut messages: Vec<_> = history
@@ -1220,6 +1223,7 @@ impl<C: Codec> Brain for Client<C> {
                     items,
                     image: None,
                     scene: history.scene,
+                    after_action: matches!(&item, BrainInput::ToolResult { .. }),
                     focus_only: C::CHAT
                         && client.config.desktop_chat()
                         && matches!((&item,history.pending.as_slice()), (BrainInput::ToolResult{result,..},[call]) if blocked_click(&call.name,result)),
@@ -1775,6 +1779,7 @@ pub(in crate::models) mod tests {
             scene: Scene::default(),
             live: None,
             focus_only: false,
+            after_action: false,
             owner: None,
         };
         let body = |history: &Transcript, turn: &Turn| {

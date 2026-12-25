@@ -308,6 +308,35 @@ fn open_existing(path: &Path) -> io::Result<Option<File>> {
     }
 }
 
+#[cfg(windows)]
+use self::open_existing as open_for_tail;
+
+#[cfg(unix)]
+fn open_for_tail(path: &Path) -> io::Result<Option<File>> {
+    let Some(before) = private_fs::reject_link(path)? else {
+        return Ok(None);
+    };
+    match open_existing(path) {
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => retry_rotated(path, before, e),
+        result => result,
+    }
+}
+
+#[cfg(unix)]
+fn retry_rotated(path: &Path, old: fs::Metadata, denied: io::Error) -> io::Result<Option<File>> {
+    use std::os::unix::fs::MetadataExt;
+    // После замены .1 у прежнего дескриптора между open и fstat может оказаться nlink == 0.
+    if !old.is_file()
+        || old.nlink() > 1
+        || private_fs::reject_link(path)?
+            .is_some_and(|new| (old.dev(), old.ino()) == (new.dev(), new.ino()))
+    {
+        return Err(denied);
+    }
+    // Повторяем полную проверку нового поколения один раз, не читая отвергнутый файл.
+    open_existing(path)
+}
+
 #[cfg(unix)]
 type FileIdentity = (u64, u64);
 #[cfg(windows)]
@@ -344,7 +373,7 @@ pub fn tail(path: &Path, limit: usize) -> io::Result<Vec<String>> {
     if limit == 0 {
         return Ok(Vec::new());
     }
-    tail_from(path, open_existing(path)?, limit)
+    tail_from(path, open_for_tail(path)?, limit)
 }
 
 fn tail_from(path: &Path, mut active: Option<File>, limit: usize) -> io::Result<Vec<String>> {
@@ -352,21 +381,21 @@ fn tail_from(path: &Path, mut active: Option<File>, limit: usize) -> io::Result<
     for attempt in 0..2 {
         lines.clear();
         let initial = active.as_ref().map(file_identity).transpose()?;
-        if let Some(file) = active.take() {
+        if let Some(file) = active.as_mut() {
             read_backwards(file, limit, &mut lines)?;
         }
         // Pin the previous generation before rechecking the active name. If two
         // rotations race the read, keep only the second active snapshot to avoid duplicates.
         let previous = if lines.len() < limit {
-            open_existing(&sibling(path, ".1"))
+            open_for_tail(&sibling(path, ".1"))
         } else {
             Ok(None)
         };
-        let current = open_existing(path)?;
+        let current = open_for_tail(path)?;
         let after = current.as_ref().map(file_identity).transpose()?;
         if initial == after {
-            if let Some(file) = previous? {
-                read_backwards(file, limit, &mut lines)?;
+            if let Some(mut file) = previous? {
+                read_backwards(&mut file, limit, &mut lines)?;
             }
             break;
         }
@@ -378,7 +407,7 @@ fn tail_from(path: &Path, mut active: Option<File>, limit: usize) -> io::Result<
     Ok(lines)
 }
 
-fn read_backwards(mut file: File, limit: usize, lines: &mut Vec<String>) -> io::Result<()> {
+fn read_backwards(file: &mut File, limit: usize, lines: &mut Vec<String>) -> io::Result<()> {
     let mut end = file.metadata()?.len();
     let mut block = [0; 8192];
     let mut reversed = Vec::new();
@@ -549,6 +578,52 @@ mod tests {
         writer.rotate()?;
         writer.write_all(b"second\n")?;
         assert_eq!(tail_from(&path, before, 200)?, ["first", "second"]);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tail_reopens_a_replaced_generation_and_rechecks_its_permissions() -> io::Result<()> {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("active");
+        let previous = sibling(&path, ".1");
+        let mut writer = RotatingFile::open(&path, 4096)?;
+        writer.write_all(b"first\n")?;
+        writer.rotate()?;
+        let stale = File::open(&previous)?;
+        let before = stale.metadata()?;
+        writer.write_all(b"second\n")?;
+        writer.rotate()?;
+        writer.write_all(b"third\n")?;
+        assert_eq!(stale.metadata()?.nlink(), 0);
+        let retry = || {
+            let denied = private_fs::verify_private(&stale, true).unwrap_err();
+            assert_eq!(denied.kind(), io::ErrorKind::PermissionDenied);
+            retry_rotated(&previous, before.clone(), denied)
+        };
+        let mut fresh = String::new();
+        retry()?.unwrap().read_to_string(&mut fresh)?;
+        assert_eq!(fresh, "second\n");
+        assert_eq!(tail(&path, 200)?, ["second", "third"]);
+        let same = private_fs::reject_link(&previous)?.unwrap();
+        let refused = io::ErrorKind::PermissionDenied;
+        assert_eq!(
+            retry_rotated(&previous, same, refused.into())
+                .unwrap_err()
+                .kind(),
+            refused
+        );
+        fs::set_permissions(&previous, fs::Permissions::from_mode(0o644))?;
+        assert_eq!(retry().unwrap_err().kind(), refused);
+        fs::remove_file(&previous)?;
+        fs::hard_link(&path, &previous)?;
+        assert_eq!(retry().unwrap_err().kind(), refused);
+        assert_eq!(tail(&path, 200).unwrap_err().kind(), refused);
+        fs::remove_file(&previous)?;
+        symlink(&path, &previous)?;
+        assert_eq!(retry().unwrap_err().kind(), refused);
+        assert_eq!(tail(&path, 200).unwrap_err().kind(), refused);
         Ok(())
     }
 
