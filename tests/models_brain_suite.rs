@@ -3442,13 +3442,21 @@ async fn desktop_chat_blocks_unchanged_inspection_only_within_the_current_reques
     profile.model = Some("openai/gpt-6-luna".into());
     let model = brain::build(&profile, None).unwrap();
     let server = tokio::spawn(async move {
+        let offers_inspect = |req: &Request| {
+            req.json()["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|tool| tool["function"]["name"] == "inspect")
+        };
         for id in ["first", "repeat"] {
-            Request::read(&listener)
-                .await
-                .chat(&[chat_tool(id, "inspect", "{}")], "tool_calls")
+            let req = Request::read(&listener).await;
+            assert!(offers_inspect(&req));
+            req.chat(&[chat_tool(id, "inspect", "{}")], "tool_calls")
                 .await;
         }
         let retry = Request::read(&listener).await;
+        assert!(!offers_inspect(&retry));
         let body = retry.json();
         let messages = body["messages"].as_array().unwrap();
         let tool = messages
@@ -3463,8 +3471,9 @@ async fn desktop_chat_blocks_unchanged_inspection_only_within_the_current_reques
             1
         );
         retry.chat(&[json!({"content":"checked"})], "stop").await;
-        Request::read(&listener)
-            .await
+        let fresh = Request::read(&listener).await;
+        assert!(offers_inspect(&fresh));
+        fresh
             .chat(&[chat_tool("fresh", "inspect", "{}")], "tool_calls")
             .await;
     });

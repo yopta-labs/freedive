@@ -1,13 +1,19 @@
 #import <Foundation/Foundation.h>
 #import <Vision/Vision.h>
+#include <stddef.h>
 #include <string.h>
 
 // Размер сверяется на границе с RawLabel в screen_labels.rs.
 typedef struct {
     double x, y;
+    float confidence;
     size_t length;
     uint8_t text[96];
 } FDVisionLabel;
+
+_Static_assert(sizeof(FDVisionLabel) == 128 && offsetof(FDVisionLabel, confidence) == 16 &&
+               offsetof(FDVisionLabel, length) == 24 && offsetof(FDVisionLabel, text) == 32,
+               "FDVisionLabel layout must match RawLabel");
 
 size_t fd_recognize_labels(const uint8_t *jpeg, size_t length, FDVisionLabel *labels,
                            size_t capacity, size_t stride, int64_t timeout_ns) {
@@ -38,20 +44,26 @@ size_t fd_recognize_labels(const uint8_t *jpeg, size_t length, FDVisionLabel *la
             if (![handler performRequests:@[request] error:NULL]) return 0;
 
             size_t count = 0;
-            for (VNRecognizedTextObservation *observation in request.results) {
-                VNRecognizedText *candidate = [observation topCandidates:1].firstObject;
-                if (!(candidate.confidence > 0.6f)) continue;
-                NSString *text = candidate.string;
-                size_t bytes = [text lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
-                if (!bytes || bytes > sizeof(labels[count].text)) continue;
-                const char *utf8 = text.UTF8String;
-                if (!utf8) continue;
-                FDVisionLabel *label = &labels[count++];
-                label->x = CGRectGetMidX(observation.boundingBox);
-                label->y = 1.0 - CGRectGetMidY(observation.boundingBox);
-                label->length = bytes;
-                memcpy(label->text, utf8, bytes);
-                if (count == capacity) break;
+            // Сначала заполняем буфер уверенными метками независимо от порядка на экране.
+            for (int pass = 0; pass < 2; ++pass) {
+                for (VNRecognizedTextObservation *observation in request.results) {
+                    VNRecognizedText *candidate = [observation topCandidates:1].firstObject;
+                    float confidence = candidate.confidence;
+                    if (!(confidence >= 0.5f && confidence <= 1.0f)) continue;
+                    if ((confidence <= 0.6f) != (pass == 1)) continue;
+                    NSString *text = candidate.string;
+                    size_t bytes = [text lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+                    if (!bytes || bytes > sizeof(labels[count].text)) continue;
+                    const char *utf8 = text.UTF8String;
+                    if (!utf8) continue;
+                    FDVisionLabel *label = &labels[count++];
+                    label->x = CGRectGetMidX(observation.boundingBox);
+                    label->y = 1.0 - CGRectGetMidY(observation.boundingBox);
+                    label->confidence = confidence;
+                    label->length = bytes;
+                    memcpy(label->text, utf8, bytes);
+                    if (count == capacity) return count;
+                }
             }
             return count;
         } @catch (NSException *exception) {
