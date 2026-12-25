@@ -6,7 +6,11 @@ pub(in crate::models) struct Label {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub(in crate::models) async fn recognize(_jpeg: String, _objective: Option<&str>) -> Vec<Label> {
+pub(in crate::models) async fn recognize(
+    _jpeg: String,
+    _objective: Option<&str>,
+    _numbered: bool,
+) -> Vec<Label> {
     Vec::new()
 }
 
@@ -56,14 +60,22 @@ mod vision {
         ) -> usize;
     }
 
-    pub(in crate::models) async fn recognize(jpeg: String, objective: Option<&str>) -> Vec<Label> {
+    pub(in crate::models) async fn recognize(
+        jpeg: String,
+        objective: Option<&str>,
+        numbered: bool,
+    ) -> Vec<Label> {
         if jpeg.is_empty() || jpeg.len() > MAX_BASE64_BYTES {
             return Vec::new();
         }
         let Ok(mut started) = WORKER_STARTED.try_lock() else {
             return Vec::new();
         };
-        let budget_ms = if *started { 350 } else { 800 };
+        let budget_ms = match (numbered, *started) {
+            (true, false) => 1600,
+            (true, true) | (false, false) => 800,
+            (false, true) => 350,
+        };
         let deadline = Instant::now() + Duration::from_millis(budget_ms);
         let mut job = tokio::task::spawn_blocking(move || {
             if Instant::now() >= deadline {

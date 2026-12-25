@@ -444,12 +444,28 @@ fn same_response(expected: &ResponseBinding, current: &ResponseBinding, epoch: &
 }
 
 impl Turn<'_> {
-    async fn add_labels(&mut self, jpeg: &str, objective: Option<&str>) {
-        let labels =
-            crate::models::brain::screen_labels::recognize(jpeg.to_owned(), objective).await;
+    async fn add_labels(
+        &mut self,
+        jpeg: &str,
+        objective: Option<&str>,
+        mode: crate::control::ExecutionMode,
+    ) -> Result<(), ModelError> {
+        let require_read = cfg!(target_os = "macos")
+            && mode == crate::control::ExecutionMode::Standard
+            && !self.after_action
+            && objective.and_then(numbered_rows::single_target).is_some();
+        let labels = crate::models::brain::screen_labels::recognize(
+            jpeg.to_owned(),
+            objective,
+            require_read,
+        )
+        .await;
+        if require_read && !labels.iter().any(|l| !l.hint) {
+            return Err(ModelError::NoProgress);
+        }
         if labels.is_empty() {
             self.rows = None;
-            return;
+            return Ok(());
         }
         self.rows = objective.and_then(|task| numbered_rows::Check::from_labels(task, &labels));
         let short = |n: f64| (n * 1000.0).round() / 1000.0;
@@ -477,6 +493,7 @@ impl Turn<'_> {
                 rows.y
             ));
         }
+        Ok(())
     }
 
     fn check_response(&self, epoch: &HttpEpoch) -> Result<(), ModelError> {
@@ -1321,7 +1338,7 @@ impl<C: Codec> Brain for Client<C> {
                                 .as_ref()
                                 .and_then(|s| s.handover.live.objective.as_deref()),
                         };
-                        turn.add_labels(&jpeg, task).await;
+                        turn.add_labels(&jpeg, task, history.epoch.mode()).await?;
                     }
                     turn.image = Some(jpeg);
                 }
@@ -1353,6 +1370,37 @@ pub(in crate::models) mod tests {
     use futures::{TryStreamExt, stream};
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
     use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn unavailable_labels_on_first_numbered_request_respect_mode_and_platform() {
+        let mut turn = Turn {
+            items: vec![],
+            image: None,
+            rows: None,
+            scene: Scene::default(),
+            live: None,
+            focus_only: false,
+            after_action: false,
+            inspection_rejected: false,
+            owner: None,
+        };
+        let task = Some("Открой заказ номер 735");
+        let result = turn.add_labels("", task, ExecutionMode::Standard).await;
+        assert_eq!(
+            matches!(result, Err(ModelError::NoProgress)),
+            cfg!(target_os = "macos")
+        );
+        turn.add_labels("", task, ExecutionMode::StepConfirm)
+            .await
+            .unwrap();
+        turn.add_labels("", Some("Открой заметки"), ExecutionMode::Standard)
+            .await
+            .unwrap();
+        turn.after_action = true;
+        turn.add_labels("", task, ExecutionMode::Standard)
+            .await
+            .unwrap();
+    }
 
     #[test]
     fn router_usage_preserves_the_last_valid_cost_until_settlement() {

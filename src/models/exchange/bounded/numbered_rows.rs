@@ -36,7 +36,7 @@ fn number(text: &str) -> Option<&str> {
 }
 
 // Упоминание номера в исключении или в описании другой строки не задаёт цель.
-fn single_target(text: &str) -> Option<&str> {
+pub(super) fn single_target(text: &str) -> Option<&str> {
     let id = number(text)?;
     let normalized = text.to_lowercase();
     let mut words = normalized
