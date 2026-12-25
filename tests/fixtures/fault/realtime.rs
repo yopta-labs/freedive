@@ -45,8 +45,39 @@ async fn send(ws: &mut Socket, value: Value) {
 }
 
 async fn read(ws: &mut Socket) -> Value {
-    let msg = ws.next().await.unwrap().unwrap();
-    serde_json::from_slice(&msg.into_data()).unwrap()
+    loop {
+        match ws.next().await.unwrap().unwrap() {
+            Message::Ping(_) => ws.flush().await.unwrap(),
+            Message::Pong(_) => continue,
+            msg @ (Message::Text(_) | Message::Binary(_)) => {
+                return serde_json::from_slice(&msg.into_data()).unwrap();
+            }
+            _ => panic!("expected a JSON message from the realtime client"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn loopback_acknowledges_ping_and_reads_json_after_pong() {
+    let peer = listen().await;
+    let url = format!("ws://{}/v1", peer.local_addr().unwrap());
+    let server = async {
+        let mut ws = accept_async(peer.accept().await.unwrap().0).await.unwrap();
+        assert_eq!(read(&mut ws).await, json!({"type":"response.create"}));
+    };
+    let client = async {
+        let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+        ws.send(Message::Ping(Default::default())).await.unwrap();
+        assert_eq!(
+            ws.next().await.unwrap().unwrap(),
+            Message::Pong(Default::default())
+        );
+        ws.send(Message::Pong(Default::default())).await.unwrap();
+        ws.send(Message::text(r#"{"type":"response.create"}"#))
+            .await
+            .unwrap();
+    };
+    super::bounded(async { tokio::join!(server, client) }).await;
 }
 
 async fn accept(peer: &TcpListener) -> Socket {

@@ -1200,7 +1200,20 @@ fn shutdown_is_bounded() {
                 .unwrap()
                 .success()
         );
-        assert_eq!(child.wait().unwrap().code(), Some(130));
+        // Оставляем stdin открытым, чтобы EOF не завершил процесс раньше обработки SIGINT.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("MCP did not stop after SIGINT with stdin open");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(status.code(), Some(130));
         assert!(fs::read_to_string(log).unwrap().contains("MCP ready"));
     }
 }
