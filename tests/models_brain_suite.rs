@@ -3893,6 +3893,58 @@ async fn desktop_chat_only_suggests_focusing_another_window_for_a_blocked_click(
 }
 
 #[tokio::test]
+async fn desktop_chat_does_not_suggest_exiting_after_save_but_still_honors_stop() {
+    let listener = bind().await;
+    let mut profile = profile(&listener, "openai-compat");
+    profile.model = Some("qwen/qwen4-35b-a3b".into());
+    let model = brain::build(&profile, None).unwrap();
+    let server = tokio::spawn(async move {
+        let mut offered = Vec::new();
+        for (id, name, args) in [
+            ("type", "text", r#"{"text":"Маяк"}"#),
+            (
+                "save",
+                "click",
+                r#"{"target":{"point":{"x":0.712,"y":0.73}}}"#,
+            ),
+            ("exit", "stop", "{}"),
+        ] {
+            let request = Request::read(&listener).await;
+            offered.push(
+                request.json()["tools"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|tool| tool["function"]["name"] == "stop"),
+            );
+            request
+                .chat(&[chat_tool(id, name, args)], "tool_calls")
+                .await;
+        }
+        offered
+    });
+    let events = run(
+        &*model,
+        vec![
+            frame(1, 64, 64),
+            BrainInput::Text("Создай заметку Маяк и сохрани".into()),
+            frame(2, 64, 64),
+            feedback("type", executed()),
+            feedback("save", executed()),
+        ],
+    )
+    .await;
+    assert_eq!(server.await.unwrap(), [true, true, false]);
+    assert!(events.iter().any(|event| matches!(
+        event,
+        BrainEvent::Update {
+            update: Update::Ready(Action::Stop),
+            ..
+        }
+    )));
+}
+
+#[tokio::test]
 async fn desktop_chat_keeps_a_spoken_confirmation_out_of_a_focused_save_button() {
     use freedive::{control::Evidence, models::Verdict};
 
@@ -3918,10 +3970,13 @@ async fn desktop_chat_keeps_a_spoken_confirmation_out_of_a_focused_save_button()
             let request = Request::read(&listener).await;
             let body = request.json();
             let tools = body["tools"].as_array().unwrap();
-            assert_eq!(
-                tools.iter().any(|tool| tool["function"]["name"] == "text"),
-                allowed
-            );
+            for name in ["text", "stop"] {
+                assert_eq!(
+                    tools.iter().any(|tool| tool["function"]["name"] == name),
+                    allowed,
+                    "{name}"
+                );
+            }
             if !allowed {
                 assert!(
                     !tools

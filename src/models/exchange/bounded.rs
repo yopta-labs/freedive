@@ -851,8 +851,10 @@ impl<C: Codec> Client<C> {
         } else if C::CHAT && epoch.mode() != crate::control::ExecutionMode::Guide {
             tools::allow_finish_on_success(&mut tools);
             if cfg.desktop_chat() && history.submission.needs_field() {
-                // Пробелы в ответе модели могут нажать кнопку, оставшуюся в фокусе после отправки.
-                tools.retain(|d| !matches!(d["name"].as_str(), Some("text" | "action_block")));
+                // После отправки формы не предлагаем печатать ответ на кнопке или завершать сеанс.
+                tools.retain(|d| {
+                    !matches!(d["name"].as_str(), Some("text" | "action_block" | "stop"))
+                });
             }
         }
         let mut messages: Vec<_> = history

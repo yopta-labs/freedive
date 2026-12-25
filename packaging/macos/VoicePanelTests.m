@@ -165,7 +165,8 @@ static void testPanel(void) {
     panel.key.stringValue = fakeKey;
     [panel start];
     assert(panel.active && pending && !panel.process);
-    [panel stop];
+    assert(!panel.stopButton.hidden && panel.stopButton.enabled);
+    [panel.stopButton performClick:nil];
     pending(nil);
     assert(!panel.active && !panel.process);
     pending = nil;
@@ -255,7 +256,8 @@ static void testPanel(void) {
         waitUntil(^BOOL{ return again.command.enabled && [again.state isEqual:@"ready"]; });
         assert(again.textOnly && again.level.hidden && !again.hasAudio);
         waitUntil(^BOOL{ return !again.spend.hidden && [again.spend.stringValue containsString:@"0,72 ₽"]; });
-        [again stop];
+        assert(!again.stopButton.hidden && again.stopButton.enabled);
+        [again.stopButton performClick:nil];
         waitUntil(^BOOL{ return !again.active; });
         assert([again.history.string containsString:@"0,72 ₽"] && again.spend.hidden);
         [again close];
