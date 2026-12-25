@@ -284,6 +284,16 @@ pub enum PreviewGeometry {
     Drag { from: (i32, i32), to: (i32, i32) },
 }
 
+impl PreviewGeometry {
+    fn touches(self, bounds: Rect) -> bool {
+        let inside = |(x, y)| bounds.contains(x, y);
+        match self {
+            Self::Target(t) => inside(t.point),
+            Self::Drag { from, to } => inside(from) || inside(to),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConfirmPreview {
     pub geometry: PreviewGeometry,
@@ -718,6 +728,13 @@ pub trait Overlay: Send + Sync {
     fn set_locale(&self, _locale: crate::i18n::Locale) {}
     fn set_skin(&self, _skin: crate::config::SkinId) {}
     fn set_hud_anchor(&self, _anchor: crate::config::HudAnchor) {}
+    fn avoid_pointer(
+        &self,
+        _generation_id: u64,
+        _geometry: PreviewGeometry,
+    ) -> BoxFuture<'_, Result<(), OverlayError>> {
+        Box::pin(async { Ok(()) })
+    }
     fn set_hud_style(&self, _style: crate::config::HudStyle) {}
     fn set_tray_availability(&self, _availability: crate::tray::TrayAvailability) {}
     fn set_quick_panel(&self, _panel: panel::QuickPanel) {}

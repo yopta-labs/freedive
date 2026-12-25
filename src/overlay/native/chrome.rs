@@ -40,6 +40,7 @@ pub(in crate::overlay) struct Chrome {
     available: Vec<SkinId>,
     drag: Option<Drag>,
     pill_docked: bool,
+    pub(super) temporary_anchor: Option<HudAnchor>,
 }
 
 impl Chrome {
@@ -217,7 +218,8 @@ impl Chrome {
         if layout.card.is_none() {
             layout.place_pill(
                 options.top_offset,
-                self.pill_docked.then_some(options.anchor),
+                self.temporary_anchor
+                    .or(self.pill_docked.then_some(options.anchor)),
                 self.drag_position(),
             );
         }
@@ -367,6 +369,7 @@ impl Chrome {
             return None;
         }
         self.pill_docked |= !self.compact;
+        self.temporary_anchor = None;
         let left = x < h.x.saturating_add_unsigned(h.width / 2);
         let anchors = if left {
             [TopLeft, MiddleLeft, BottomLeft]

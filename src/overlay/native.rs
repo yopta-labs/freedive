@@ -134,6 +134,7 @@ enum Command {
     Locale(Locale),
     Skin(SkinId),
     Anchor(HudAnchor),
+    AvoidPointer(u64, PreviewGeometry),
     Style(HudStyle),
     Tray(TrayAvailability),
     Panel(Box<QuickPanel>),
@@ -411,6 +412,13 @@ impl Overlay for NativeOverlay {
     }
     fn set_hud_anchor(&self, v: HudAnchor) {
         self.notify(Command::Anchor(v))
+    }
+    fn avoid_pointer(
+        &self,
+        generation_id: u64,
+        geometry: PreviewGeometry,
+    ) -> BoxFuture<'_, ResultOf<()>> {
+        self.request(Command::AvoidPointer(generation_id, geometry))
     }
     fn set_hud_style(&self, v: HudStyle) {
         self.notify(Command::Style(v))
@@ -749,6 +757,9 @@ impl<S: Surfaces> Hud<S> {
             }
         }
         let reset = !live || replaced;
+        if reset || !matches!(scene.pill, PillState::Running | PillState::Reviewing(_)) {
+            self.chrome.temporary_anchor = None;
+        }
         self.live = live;
         self.retired = false;
         self.accept_pending(context.generation_id);
@@ -799,9 +810,52 @@ impl<S: Surfaces> Hud<S> {
         Ok(())
     }
 
+    fn avoid_pointer(&mut self, generation: u64, geometry: PreviewGeometry) -> ResultOf<()> {
+        use HudAnchor::*;
+        if !self.live
+            || self.retired
+            || !self.mapped
+            || self.hidden != 0
+            || self.context.generation_id != generation
+            || self.context.presentation != HudPresentation::None
+            || !matches!(
+                self.scene.as_ref().map(|s| &s.pill),
+                Some(PillState::Running)
+            )
+            || self.chrome.compact
+            || self.chrome.open
+            || self.chrome.dragging()
+            || self.pending_remap
+            || self.deferred
+        {
+            return Ok(());
+        }
+        let Some(layout) = self.layout.as_ref().filter(|l| geometry.touches(l.bounds)) else {
+            return Ok(());
+        };
+        let mut candidate = layout.clone();
+        for anchor in [
+            BottomRight,
+            BottomLeft,
+            TopRight,
+            TopLeft,
+            MiddleRight,
+            MiddleLeft,
+        ] {
+            candidate.place_pill(self.options.top_offset, Some(anchor), None);
+            if !geometry.touches(candidate.bounds) {
+                self.chrome.temporary_anchor = Some(anchor);
+                self.redraw_chrome()?;
+                return self.windows.confirm_pill_visible();
+            }
+        }
+        Ok(())
+    }
+
     fn request(&mut self, command: Command) -> ResultOf<()> {
         match command {
             Command::Wake => Ok(()),
+            Command::AvoidPointer(generation, geometry) => self.avoid_pointer(generation, geometry),
             Command::FrameTap(state) => {
                 if state == FrameTapState::Sharing
                     && (self.hidden != 0
@@ -865,6 +919,7 @@ impl<S: Surfaces> Hud<S> {
                 self.relayout()
             }
             Command::Anchor(v) => {
+                self.chrome.temporary_anchor = None;
                 self.options.anchor = v;
                 self.relayout()
             }

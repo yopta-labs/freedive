@@ -33,6 +33,7 @@ fn desktop_instructions(cfg: &Settings, epoch: &HttpEpoch, tools: bool) -> Strin
             crate::control::ExecutionMode::Standard | crate::control::ExecutionMode::StepConfirm
         ) {
             prompt.push_str(" Input only works in the active window. If the user asks you to transfer data between visible windows, read the source, then use semantic_action with intent focus_window and the destination's exact visible title or app name before interacting with it. Wait for confirmed focus and check the new screenshot. If the window is ambiguous, ask the user to select it.");
+            prompt.push_str(" In a calculator, type just the expression without a trailing equals sign, then click the visible equals button. Verify the displayed result before reporting success. Respect any pending confirmation.");
             prompt.push_str(" Act on explicit commands without giving a tutorial. Keep working until the whole request is done or blocked. A tool result describes only the last step. If a click produced no visible change, check whether the field is already focused. Use text for typing in a focused field. Avoid extra clicks and inspect calls. Use finish_on_success only for the final requested action. If blocked, state what remains. Do not claim completion based on a click alone.");
         }
     }

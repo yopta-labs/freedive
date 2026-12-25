@@ -479,18 +479,13 @@ impl PillLayout {
             preview: Some(preview),
             ..
         }) = presentation
+            && preview.geometry.touches(l.bounds)
         {
-            let covered = |(x, y)| l.bounds.contains(x, y);
-            if match preview.geometry {
-                PreviewGeometry::Target(t) => covered(t.point),
-                PreviewGeometry::Drag { from, to } => covered(from) || covered(to),
-            } {
-                l.bounds.y = host.y.saturating_add_unsigned(if top < room / 2 {
-                    room.saturating_sub(top).min(max_top)
-                } else {
-                    min_top
-                });
-            }
+            l.bounds.y = host.y.saturating_add_unsigned(if top < room / 2 {
+                room.saturating_sub(top).min(max_top)
+            } else {
+                min_top
+            });
         }
         l
     }

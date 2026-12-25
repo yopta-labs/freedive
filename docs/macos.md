@@ -1,14 +1,14 @@
 # Установка на Mac
 
-## Установка FreeDive 1.0.0
+## Установка FreeDive 1.0.1
 
-Скачайте [образ для Apple Silicon](https://github.com/yopta-labs/freedive/releases/download/v1.0.0/FreeDive-1.0.0-arm64.dmg) и [SHA256SUMS](https://github.com/yopta-labs/freedive/releases/download/v1.0.0/SHA256SUMS). Откройте терминал в каталоге загрузок и проверьте образ.
+Скачайте [образ для Apple Silicon](https://github.com/yopta-labs/freedive/releases/download/v1.0.1/FreeDive-1.0.1-arm64.dmg) и [SHA256SUMS](https://github.com/yopta-labs/freedive/releases/download/v1.0.1/SHA256SUMS). Откройте терминал в каталоге загрузок и проверьте образ.
 
 ```sh
-grep '  FreeDive-1.0.0-arm64.dmg$' SHA256SUMS | shasum -a 256 -c -
+grep '  FreeDive-1.0.1-arm64.dmg$' SHA256SUMS | shasum -a 256 -c -
 ```
 
-Продолжайте после результата `OK`. Перед обновлением остановите старую службу и завершите FreeDive через ⌘Q. Перетащите приложение из образа в «Программы», извлеките диск и запустите установленную копию. Вверху окна должна быть версия 1.0.0.
+Продолжайте после результата `OK`. Перед обновлением остановите старую службу и завершите FreeDive через ⌘Q. Перетащите приложение из образа в «Программы», извлеките диск и запустите установленную копию. Вверху окна должна быть версия 1.0.1.
 
 На вкладке **Голос** работает [самостоятельное управление](voice.md). Вкладка **Служба** содержит настройки [Freehand](freehand.md) и проверку разрешений. Freehand запоминает абсолютный путь к программе. При перемещении приложения сначала отключите старую копию в настройках подключения.
 
@@ -36,7 +36,7 @@ grep '  FreeDive-1.0.0-arm64.dmg$' SHA256SUMS | shasum -a 256 -c -
 
 ## Только терминал
 
-Можно использовать бинарник из приложения или [архив CLI](https://github.com/yopta-labs/freedive/releases/download/v1.0.0/freedive-aarch64-apple-darwin.tar.gz). В первом случае выполните `export PATH="/Applications/FreeDive.app/Contents/MacOS:$PATH"`. Во втором случае распакуйте архив в пустую папку после проверки контрольной суммы.
+Можно использовать бинарник из приложения или [архив CLI](https://github.com/yopta-labs/freedive/releases/download/v1.0.1/freedive-aarch64-apple-darwin.tar.gz). В первом случае выполните `export PATH="/Applications/FreeDive.app/Contents/MacOS:$PATH"`. Во втором случае распакуйте архив в пустую папку после проверки контрольной суммы.
 
 ```sh
 grep '  freedive-aarch64-apple-darwin.tar.gz$' SHA256SUMS | shasum -a 256 -c -

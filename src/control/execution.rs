@@ -270,6 +270,21 @@ impl Work {
         if let Some(bound) = a.bound.get() {
             return Ok(bound.decision());
         }
+        // Панели нет на снимке модели. Освобождаем точку до проверки настоящего окна.
+        if self.binding.kind == SurfaceKind::Native
+            && matches!(
+                self.ctx.execution_mode,
+                ExecutionMode::Standard | ExecutionMode::StepConfirm
+            )
+            && self.overlay.is_visible_surface()
+            && let Some(preview) = pin.preview()
+        {
+            self.wait(
+                self.overlay
+                    .avoid_pointer(self.ctx.generation_id, preview.geometry),
+            )
+            .await?;
+        }
         let anchor = match pin.step {
             ResolvedStep::Move(t)
             | ResolvedStep::Click { target: t, .. }

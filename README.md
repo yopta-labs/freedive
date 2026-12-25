@@ -4,7 +4,7 @@
 
 FreeDive управляет компьютером голосом и текстом. Говорите, что сделать, и смотрите, как программа нажимает кнопки, вводит текст и перетаскивает объекты. На Mac есть окно с выбором модели, индикатором микрофона и историей команд. Ядро написано на Rust.
 
-**[Скачать FreeDive 1.0.0 для Mac с Apple Silicon](https://github.com/yopta-labs/freedive/releases/download/v1.0.0/FreeDive-1.0.0-arm64.dmg)** · [Все сборки и контрольные суммы](https://github.com/yopta-labs/freedive/releases/tag/v1.0.0) · [Что проверили](docs/release-1.0.md) · [Подключить Freehand Rust](docs/freehand.md)
+**[Скачать FreeDive 1.0.1 для Mac с Apple Silicon](https://github.com/yopta-labs/freedive/releases/download/v1.0.1/FreeDive-1.0.1-arm64.dmg)** · [Все сборки и контрольные суммы](https://github.com/yopta-labs/freedive/releases/tag/v1.0.1) · [Что проверили](docs/release-1.0.1.md) · [Подключить Freehand Rust](docs/freehand.md)
 
 ## Первая команда на Mac
 

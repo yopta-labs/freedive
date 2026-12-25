@@ -1498,6 +1498,117 @@ fn redraw(hud: &mut Hud<TestSurfaces>, dpi: u32) {
     hud.poll().unwrap();
 }
 
+fn avoid_test_point((x, y): (i32, i32)) -> PreviewGeometry {
+    PreviewGeometry::Target(HudTarget {
+        point: (x, y),
+        bounds: None,
+    })
+}
+
+#[test]
+fn avoid_pointer_preserves_stop_and_user_dock_through_redraw() {
+    for dpi in [96, 192] {
+        let mut hud = live_on(1920, dpi);
+        hud.windows.dock.as_mut().unwrap().x = -1920;
+        hud.windows.dock.as_mut().unwrap().y = -240;
+        let mut events = hud.events.stream();
+        let mut actions = hud.shared.actions.stream();
+        let anchor = hud.options.anchor;
+        show(&mut hud, PillState::Running);
+        let before = hud.windows.pill_bounds.unwrap();
+        let target = avoid_test_point(center(before));
+        hud.request(Command::AvoidPointer(7, target)).unwrap();
+        let after = hud.windows.pill_bounds.unwrap();
+        assert!(!target.touches(after));
+        assert_eq!(hud.windows.confirmed_upload, Some(hud.windows.uploads));
+        assert_eq!(hud.options.anchor, anchor);
+        assert!(hud.windows.visible);
+        assert!(actions.next().now_or_never().is_none());
+        let layout = hud.layout.as_ref().unwrap();
+        assert!(hud.displayed == Some(layout.interactive(&PillState::Running)));
+        assert_eq!(layout::intersection(layout.host, after), Some(after));
+        hud.request(Command::Hide).unwrap();
+        hud.request(Command::Restore).unwrap();
+        redraw(&mut hud, dpi);
+        show(&mut hud, PillState::Running);
+        assert_eq!(hud.windows.pill_bounds, Some(after));
+        hud.windows
+            .inputs
+            .push(click(hud.layout.as_ref().unwrap().stop));
+        hud.poll().unwrap();
+        assert_eq!(
+            events.next().now_or_never().unwrap().unwrap().unwrap(),
+            OverlayEvent::StopClicked
+        );
+        show(&mut hud, PillState::Listening);
+        assert_eq!(hud.windows.pill_bounds, Some(before));
+    }
+}
+
+#[test]
+fn avoid_pointer_leaves_both_drag_endpoints_free() {
+    let mut hud = live_on(1280, 96);
+    show(&mut hud, PillState::Running);
+    let before = hud.windows.pill_bounds.unwrap();
+    let target = PreviewGeometry::Drag {
+        from: (1270, 590),
+        to: center(before),
+    };
+    hud.request(Command::AvoidPointer(7, target)).unwrap();
+    assert!(!target.touches(hud.windows.pill_bounds.unwrap()));
+    let next = center(hud.windows.pill_bounds.unwrap());
+    let target = PreviewGeometry::Drag {
+        from: next,
+        to: (1270, 590),
+    };
+    hud.request(Command::AvoidPointer(7, target)).unwrap();
+    assert!(!target.touches(hud.windows.pill_bounds.unwrap()));
+    hud.request(Command::Present(
+        scene(PillState::Running),
+        Some(HudContext {
+            generation_id: 8,
+            ..Default::default()
+        }),
+    ))
+    .unwrap();
+    assert_eq!(hud.windows.pill_bounds, Some(before));
+}
+
+#[test]
+fn avoid_pointer_ignores_stale_unrelated_and_interactive_requests() {
+    let mut hud = live_on(1280, 96);
+    show(&mut hud, PillState::Running);
+    let before = hud.windows.pill_bounds.unwrap();
+    let target = avoid_test_point(center(before));
+    let uploads = hud.windows.uploads;
+    hud.request(Command::AvoidPointer(6, target)).unwrap();
+    hud.request(Command::AvoidPointer(7, avoid_test_point((10, 470))))
+        .unwrap();
+    hud.chrome.open = true;
+    hud.request(Command::AvoidPointer(7, target)).unwrap();
+    assert_eq!(hud.windows.uploads, uploads);
+    hud.chrome.open = false;
+    for state in [PillState::Listening, PillState::Paused, PillState::Editing] {
+        show(&mut hud, state);
+        let before = hud.windows.pill_bounds.unwrap();
+        hud.request(Command::AvoidPointer(7, avoid_test_point(center(before))))
+            .unwrap();
+        assert_eq!(hud.windows.pill_bounds, Some(before));
+    }
+}
+
+#[test]
+fn avoid_pointer_propagates_failed_presentation() {
+    for bad_draw in [true, false] {
+        let mut hud = live_on(1280, 96);
+        show(&mut hud, PillState::Running);
+        let target = avoid_test_point(center(hud.windows.pill_bounds.unwrap()));
+        hud.windows.fail_draw = bad_draw;
+        hud.windows.fail_visibility = !bad_draw;
+        assert!(hud.request(Command::AvoidPointer(7, target)).is_err());
+    }
+}
+
 #[test]
 fn wayland_ready_pill_drag_snaps_once_and_stop_tracks_the_visible_pill() {
     let mut hud = live_on(1280, 96);

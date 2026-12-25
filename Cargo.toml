@@ -1,6 +1,6 @@
 [package]
 name = "freedive"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2024"
 rust-version = "1.89"
 description = "Voice and screen control in Rust, with a local agent and a Freehand MCP bridge"
