@@ -3589,12 +3589,35 @@ async fn desktop_chat_allows_inspection_after_a_screen_or_target_change() {
 }
 
 #[tokio::test]
-async fn desktop_chat_keeps_click_protection_through_an_unchanged_inspection_or_wait() {
-    for (name, args, changed) in [
-        ("inspect", "{}", false),
-        ("wait", r#"{"ms":40}"#, false),
-        ("inspect", "{}", true),
-        ("wait", r#"{"ms":40}"#, true),
+async fn desktop_chat_keeps_click_protection_through_readback_or_redundant_focus() {
+    use freedive::{control::Evidence, models::Verdict};
+    let focus = r#"{"intent":"focus_window","target":"Calculator","expected_effect":"focused"}"#;
+    for (name, args, changed, reason, allow) in [
+        ("inspect", "{}", false, None, false),
+        ("wait", r#"{"ms":40}"#, false, None, false),
+        ("inspect", "{}", true, None, true),
+        ("wait", r#"{"ms":40}"#, true, None, true),
+        (
+            "semantic_action",
+            focus,
+            true,
+            Some("Window already focused"),
+            false,
+        ),
+        (
+            "semantic_action",
+            focus,
+            false,
+            Some("Window already focused"),
+            false,
+        ),
+        (
+            "semantic_action",
+            focus,
+            false,
+            Some("Window focused"),
+            true,
+        ),
     ] {
         let listener = bind().await;
         let mut profile = profile(&listener, "openai-compat");
@@ -3612,7 +3635,7 @@ async fn desktop_chat_keeps_click_protection_through_an_unchanged_inspection_or_
                     .chat(&[call], "tool_calls")
                     .await;
             }
-            if changed {
+            if allow {
                 return;
             }
             let retry = Request::read(&listener).await;
@@ -3640,7 +3663,18 @@ async fn desktop_chat_keeps_click_protection_through_an_unchanged_inspection_or_
                 } else {
                     same_screen_with_id(5)
                 },
-                feedback("check", executed()),
+                feedback(
+                    "check",
+                    reason.map_or_else(executed, |reason| {
+                        ResultMsg::Verified(Evidence {
+                            observation_id: 5,
+                            verdict: Verdict::Confirmed {
+                                reason: reason.into(),
+                            },
+                            elapsed: Duration::ZERO,
+                        })
+                    }),
+                ),
             ],
         )
         .await;
@@ -3654,7 +3688,7 @@ async fn desktop_chat_keeps_click_protection_through_an_unchanged_inspection_or_
                 _ => None,
             })
             .collect();
-        if changed {
+        if allow {
             assert_eq!(sent, ["save", "again"]);
         } else {
             assert_eq!(sent, ["save"]);

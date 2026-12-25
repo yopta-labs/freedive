@@ -368,6 +368,8 @@ impl Readback {
         match action {
             Update::Ready(Action::Inspect { .. }) => {}
             Update::Ready(Action::Wait(_)) if click.is_some() => {}
+            Update::SemanticAction { intent, .. }
+                if click.is_some() && intent.eq_ignore_ascii_case("focus_window") => {}
             _ => return None,
         }
         Some(Box::new(Self {
@@ -377,7 +379,11 @@ impl Readback {
         }))
     }
 
-    fn unchanged(&self, item: &BrainInput, image: Option<&str>) -> bool {
+    fn preserves_readback(&self, item: &BrainInput, image: Option<&str>) -> bool {
+        // Фокус уже был в нужном окне. Мигание курсора не разрешает повторный клик.
+        if matches!(self.action, Update::SemanticAction { .. }) {
+            return matches!(item, BrainInput::ToolResult { result, .. } if already_focused(result));
+        }
         matches!(
             item,
             BrainInput::ToolResult {
@@ -403,6 +409,16 @@ struct Turn<'a> {
     after_action: bool,
     inspection_rejected: bool,
     owner: Option<(&'a ExchangeContext, &'a ResponseBinding)>,
+}
+
+fn already_focused(result: &ResultMsg) -> bool {
+    matches!(
+        result,
+        ResultMsg::Verified(Evidence {
+            verdict: Verdict::Confirmed { reason },
+            ..
+        }) if reason == crate::control::WINDOW_ALREADY_FOCUSED
+    )
 }
 
 fn blocked_click(name: &str, result: &ResultMsg) -> bool {
@@ -779,6 +795,10 @@ impl Transcript {
                         payload["guidance"] = json!(
                             "You entered text and just acted on it. Check the current screen for the saved item, including any list below the form. A field that clears after saving can indicate success. Do not enter or submit the same value again. If the task is complete, answer normally without tools. Never type a status message into the application. If a distinct field is required, focus it or inspect it once before typing. If uncertain, report what remains unconfirmed."
                         );
+                    } else if next.name == "semantic_action" && already_focused(result) {
+                        payload["guidance"] = json!(
+                            "This window already had focus. The previous click still counts. If the requested result is visible, answer without tools. Never repeat a submission."
+                        );
                     } else if next.name == "click" && !finish {
                         payload["guidance"] = json!(
                             "Only this click is confirmed. Opening a record does not change it. Check its identifier and each requested value on the new screen. If the requested text field now has focus, use the text tool immediately. Complete any remaining steps before saving or reporting success."
@@ -791,7 +811,7 @@ impl Transcript {
                 }) => {
                     payload["status"] = json!("unconfirmed");
                     payload["guidance"] = json!(
-                        "Check the new screenshot against the objective. A click inside an already focused field can leave the screen unchanged. If you see the intended field focused, use the text tool now. If a click clearly missed, locate the correct control. Never repeat a possible submission or other side effect. If the result is unclear, say what remains unconfirmed. Only report success for a visible result."
+                        "Check the new screenshot against the objective. The result can appear away from the clicked button, for example in a calculator display. If it is visible, answer without tools. If navigation may still be loading, inspect once instead of clicking again. If the intended field is focused, use the text tool now. If a click clearly missed, locate the correct control. Never repeat a possible submission or other side effect. If the result is unclear, say what remains unconfirmed. Only report success for a visible result."
                     );
                 }
                 ResultMsg::AppliedUnverified { .. } => {
@@ -983,14 +1003,14 @@ impl<C: Codec> Client<C> {
         let config = &self.config;
         let mut recovery = Recovery::default();
         let desktop = C::CHAT && config.desktop_chat();
-        let unchanged = history
+        let readback = history
             .readback
             .as_deref()
-            .filter(|prior| desktop && prior.unchanged(item, turn.image.as_deref()));
+            .filter(|prior| desktop && prior.preserves_readback(item, turn.image.as_deref()));
         let last_click = desktop
             .then(|| history.last_sent_click(item, config))
             .flatten()
-            .or_else(|| unchanged.and_then(|prior| prior.click.clone()));
+            .or_else(|| readback.and_then(|prior| prior.click.clone()));
         let (calls, updates, finish_rule, text) = loop {
             let reply = match self
                 .complete(ctx, history, recovery.attempts() > 0, &turn, events)
@@ -1050,7 +1070,7 @@ impl<C: Codec> Client<C> {
                             "CHECK_FIELD",
                             "Nothing was typed. A button may still have focus. If finished, answer the user directly without tools. Never type a status message into the application. If another field is needed, focus it or inspect it before typing.",
                         )
-                    } else if unchanged.is_some_and(|prior| prior.repeats_inspection(&updates)) {
+                    } else if readback.is_some_and(|prior| prior.repeats_inspection(&updates)) {
                         // Скрываем повторный общий осмотр только до конца ответа на этот кадр.
                         turn.inspection_rejected |= matches!(
                             updates.as_slice(),
@@ -1067,7 +1087,7 @@ impl<C: Codec> Client<C> {
                     }) {
                         (
                             "DUPLICATE_CLICK",
-                            "The previous click was already sent here. No new actions were executed. If the intended field is focused, use the text tool. Do not shift the click slightly or repeat a submission. If the requested state is visible, answer without tools.",
+                            "The previous click was already sent here. No new actions were executed. If the intended field is focused, use the text tool. If a new page may still be loading, inspect once. Do not shift the click slightly or repeat a submission. If the requested state is visible, answer without tools.",
                         )
                     } else {
                         break (reply.calls, updates, finish, reply.text);

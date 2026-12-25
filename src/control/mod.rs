@@ -277,6 +277,7 @@ pub type Fragment = String;
 pub type Reason = String;
 
 pub(crate) const STILL_EXPORT_UNAVAILABLE: &str = "Still export unavailable";
+pub(crate) const WINDOW_ALREADY_FOCUSED: &str = "Window already focused";
 
 /// Local operator feedback only. A notice never contains the exported artifact.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -688,7 +688,7 @@ impl Work {
             ResultMsg::Verified(Evidence {
                 observation_id: before.observation_id,
                 verdict: Verdict::Confirmed {
-                    reason: "Window already focused".into(),
+                    reason: WINDOW_ALREADY_FOCUSED.into(),
                 },
                 elapsed: started_at.elapsed(),
             })
