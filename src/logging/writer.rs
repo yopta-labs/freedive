@@ -63,8 +63,6 @@ impl Queue {
 
 pub(super) struct Worker {
     queue: Queue,
-    #[cfg(windows)]
-    thread: thread::JoinHandle<()>,
 }
 
 impl Drop for Worker {
@@ -73,17 +71,6 @@ impl Drop for Worker {
         state.closing.store(true, Ordering::Release);
         // Wake an idle receiver. A full queue already guarantees a wakeup.
         let _ = self.queue.sender.try_send(None);
-        #[cfg(windows)]
-        {
-            use std::os::windows::io::AsRawHandle;
-            use windows_sys::Win32::System::Threading::{
-                SetThreadPriority, THREAD_PRIORITY_NORMAL,
-            };
-            // SAFETY: self.thread owns the live Win32 thread handle until Drop completes.
-            unsafe {
-                SetThreadPriority(self.thread.as_raw_handle(), THREAD_PRIORITY_NORMAL);
-            }
-        }
         let finished = state.finished.lock().unwrap();
         let _ = state
             .completion
@@ -110,10 +97,11 @@ fn spawn(sink: impl Write + Send + 'static, format: LogFormat) -> io::Result<(Qu
         state: state.clone(),
     };
     // Intentionally detach. A blocked OS write cannot hold up execution cleanup.
-    #[cfg_attr(not(windows), allow(unused_variables))]
-    let thread = thread::Builder::new()
+    thread::Builder::new()
         .name("freedive-log".into())
         .spawn(move || {
+            // На Windows сохраняем обычный приоритет, чтобы последняя запись не ждала повышения при выходе.
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             if !state.closing.load(Ordering::Acquire) {
                 lower_priority();
             }
@@ -122,16 +110,10 @@ fn spawn(sink: impl Write + Send + 'static, format: LogFormat) -> io::Result<(Qu
             *state.finished.lock().unwrap() = true;
             state.completion.notify_one();
         })?;
-    Ok((
-        queue.clone(),
-        Worker {
-            queue,
-            #[cfg(windows)]
-            thread,
-        },
-    ))
+    Ok((queue.clone(), Worker { queue }))
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn lower_priority() {
     #[cfg(target_os = "linux")]
     // SAFETY: On Linux PRIO_PROCESS with who=0 controls the calling thread.
@@ -143,16 +125,6 @@ fn lower_priority() {
     // Avoid QOS_CLASS_BACKGROUND so shutdown drain is not throttled past DRAIN.
     unsafe {
         libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
-    }
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::System::Threading::{
-            GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
-        };
-        // SAFETY: The pseudo-handle is valid for this thread and needs no CloseHandle.
-        unsafe {
-            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-        }
     }
 }
 
@@ -452,7 +424,31 @@ fn push_line(reversed: &mut Vec<u8>, lines: &mut Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::logging::Guard;
+    use crate::logging::{Guard, record::capture};
+
+    #[test]
+    fn shutdown_preserves_the_terminal_failure_after_retries() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("events.log");
+        let (queue, worker) = start(Some(&path), 4096, LogFormat::Jsonl)?;
+        for attempt in 1..=3 {
+            queue.publish(capture(|| {
+                tracing::debug!(attempt, "HTTP request to headers")
+            }));
+        }
+        queue.publish(capture(|| {
+            tracing::error!(target: "freedive::control", http_status = 429, "command_failed");
+        }));
+        drop(worker);
+        assert!(queue.closed());
+        let entries = tail(&path, 8)?;
+        assert_eq!(entries.len(), 4);
+        let last: serde_json::Value = serde_json::from_str(&entries[3])?;
+        assert_eq!(last["fields"]["message"], "command_failed");
+        assert_eq!(last["fields"]["http_status"], 429);
+        RotatingFile::open(&path, 4096)?;
+        Ok(())
+    }
 
     #[test]
     fn rotation_keeps_exactly_two_private_generations_and_lock() -> io::Result<()> {
@@ -588,6 +584,15 @@ mod tests {
         fn write(&mut self, line: &[u8]) -> io::Result<usize> {
             if let Some(entered) = self.entered.take() {
                 assert_eq!(thread::current().name(), Some("freedive-log"));
+                #[cfg(windows)]
+                {
+                    use windows_sys::Win32::System::Threading::{
+                        GetCurrentThread, GetThreadPriority, THREAD_PRIORITY_NORMAL,
+                    };
+                    // SAFETY: псевдодескриптор относится к потоку, выполняющему запись.
+                    let priority = unsafe { GetThreadPriority(GetCurrentThread()) };
+                    assert_eq!(priority, THREAD_PRIORITY_NORMAL);
+                }
                 entered.send(()).unwrap();
                 self.resume.recv_timeout(Duration::from_secs(5)).unwrap();
             }

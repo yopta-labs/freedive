@@ -741,7 +741,7 @@ impl Transcript {
                     payload["status"] = json!("step_confirmed");
                     if submitted && !finish {
                         payload["guidance"] = json!(
-                            "You entered text and just acted on it. Check the current screen for the saved item, including any list below the form. A field that clears after saving can indicate success. Do not enter or submit the same value again. If the task is complete, answer now without tools. If uncertain, report what remains unconfirmed."
+                            "You entered text and just acted on it. Check the current screen for the saved item, including any list below the form. A field that clears after saving can indicate success. Do not enter or submit the same value again. If the task is complete, answer normally without tools. Never type a status message into the application. If a distinct field is required, focus it or inspect it once before typing. If uncertain, report what remains unconfirmed."
                         );
                     } else if next.name == "click" && !finish {
                         payload["guidance"] = json!(
@@ -850,6 +850,10 @@ impl<C: Codec> Client<C> {
             }
         } else if C::CHAT && epoch.mode() != crate::control::ExecutionMode::Guide {
             tools::allow_finish_on_success(&mut tools);
+            if cfg.desktop_chat() && history.submission.needs_field() {
+                // Пробелы в ответе модели могут нажать кнопку, оставшуюся в фокусе после отправки.
+                tools.retain(|d| !matches!(d["name"].as_str(), Some("text" | "action_block")));
+            }
         }
         let mut messages: Vec<_> = history
             .messages
@@ -993,6 +997,11 @@ impl<C: Codec> Client<C> {
                             "MULTIPLE_CALLS",
                             "Nothing was executed. Send a single tool call, then inspect the updated screenshot.",
                         )
+                    } else if desktop && history.submission.blocks_input(&updates) {
+                        (
+                            "CHECK_FIELD",
+                            "Nothing was typed. A button may still have focus. If finished, answer the user directly without tools. Never type a status message into the application. If another field is needed, focus it or inspect it before typing.",
+                        )
                     } else if unchanged.is_some_and(|prior| prior.repeats_inspection(&updates)) {
                         (
                             "UNCHANGED_SCREEN",
@@ -1011,7 +1020,9 @@ impl<C: Codec> Client<C> {
                         break (reply.calls, updates, finish, reply.text);
                     };
                     recovery.retry(match code {
-                        "DUPLICATE_CLICK" | "UNCHANGED_SCREEN" => ModelError::NoProgress,
+                        "DUPLICATE_CLICK" | "UNCHANGED_SCREEN" | "CHECK_FIELD" => {
+                            ModelError::NoProgress
+                        }
                         _ => ModelError::Protocol(code.into()),
                     })?;
                     let feedback = json!({
@@ -1046,7 +1057,7 @@ impl<C: Codec> Client<C> {
             }
         };
         if desktop {
-            history.submission.stage(&updates)?;
+            history.submission.stage(&updates, turn.image.as_deref())?;
         }
         history.epoch.accepted(events).await?;
         turn.check_response(&history.epoch)?;
@@ -1219,6 +1230,35 @@ impl<C: Codec> Brain for Client<C> {
                 };
                 if let Some((o, revision)) = screen.take() {
                     history.epoch.offer(&o, revision, &mut turn.scene);
+                    if C::CHAT
+                        && client.config.desktop_chat()
+                        && history
+                            .scene
+                            .observation_id
+                            .is_none_or(|id| o.observation_id > id)
+                        && match &item {
+                            BrainInput::ToolResult {
+                                result: ResultMsg::Verified(evidence),
+                                ..
+                            } => o.observation_id >= evidence.observation_id,
+                            BrainInput::ToolResult {
+                                result: ResultMsg::Executed { receipt, .. },
+                                ..
+                            } => o.observation_id >= receipt.observation_id,
+                            BrainInput::ToolResult {
+                                result:
+                                    ResultMsg::Block(crate::control::BlockOutcome::Completed { .. }),
+                                ..
+                            } => true,
+                            BrainInput::ToolResult { .. } => false,
+                            _ => true,
+                        }
+                    {
+                        let front = o.active_window.as_ref();
+                        history
+                            .submission
+                            .observe(front.map(|w| w.id.as_str()), front.and_then(|w| w.editable));
+                    }
                     if C::CHAT
                         && client.config.desktop_chat()
                         && matches!(

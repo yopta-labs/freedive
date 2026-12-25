@@ -3893,6 +3893,121 @@ async fn desktop_chat_only_suggests_focusing_another_window_for_a_blocked_click(
 }
 
 #[tokio::test]
+async fn desktop_chat_keeps_a_spoken_confirmation_out_of_a_focused_save_button() {
+    use freedive::{control::Evidence, models::Verdict};
+
+    for (after, allowed) in [(None, false), (Some(1), false), (Some(3), true)] {
+        let listener = bind().await;
+        let mut profile = profile(&listener, "openai-compat");
+        profile.model = Some("qwen/qwen4-35b-a3b".into());
+        let model = brain::build(&profile, None).unwrap();
+        let server = tokio::spawn(async move {
+            for (id, name, args) in [
+                ("type", "text", r#"{"text":"Маяк"}"#),
+                (
+                    "save",
+                    "click",
+                    r#"{"target":{"point":{"x":0.712,"y":0.73}}}"#,
+                ),
+            ] {
+                Request::read(&listener)
+                    .await
+                    .chat(&[chat_tool(id, name, args)], "tool_calls")
+                    .await;
+            }
+            let request = Request::read(&listener).await;
+            let body = request.json();
+            let tools = body["tools"].as_array().unwrap();
+            assert_eq!(
+                tools.iter().any(|tool| tool["function"]["name"] == "text"),
+                allowed
+            );
+            if !allowed {
+                assert!(
+                    !tools
+                        .iter()
+                        .any(|tool| tool["function"]["name"] == "action_block")
+                );
+                assert!(body.to_string().contains("Never type a status message"));
+                request
+                    .chat(
+                        &[chat_tool(
+                            "narrate",
+                            "text",
+                            r#"{"text":"Заметка «Маяк» сохранена."}"#,
+                        )],
+                        "tool_calls",
+                    )
+                    .await;
+                let retry = Request::read(&listener).await;
+                assert!(retry.json().to_string().contains("CHECK_FIELD"));
+                retry.chat(&[json!({"content":"Сохранено"})], "stop").await;
+            } else {
+                request
+                    .chat(
+                        &[chat_tool("next", "text", r#"{"text":"Причал"}"#)],
+                        "tool_calls",
+                    )
+                    .await;
+                Request::read(&listener)
+                    .await
+                    .chat(&[json!({"content":"Сохранено"})], "stop")
+                    .await;
+            }
+        });
+        let mut inputs = vec![
+            frame(1, 64, 64),
+            BrainInput::Text("Создай заметку Маяк и сохрани".into()),
+            frame(2, 64, 64),
+            feedback("type", executed()),
+        ];
+        if let Some(id) = after {
+            let mut observed = frame(id, 64, 64);
+            if let BrainInput::Observation { observation, .. } = &mut observed {
+                observation.active_window = Some(freedive::desktop::WindowInfo {
+                    id: "1".into(),
+                    app: Some("Notes".into()),
+                    title: "".into(),
+                    bounds: None,
+                    editable: Some(true),
+                });
+            }
+            inputs.push(observed);
+        }
+        inputs.push(feedback(
+            "save",
+            ResultMsg::Verified(Evidence {
+                observation_id: 3,
+                verdict: Verdict::Confirmed {
+                    reason: "Region changed".into(),
+                },
+                elapsed: Duration::ZERO,
+            }),
+        ));
+        if allowed {
+            inputs.push(feedback("next", executed()));
+        }
+        let events = run(&*model, inputs).await;
+        server.await.unwrap();
+        let typed: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                BrainEvent::Update {
+                    update: Update::Ready(Action::Text(text)),
+                    ..
+                } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        if allowed {
+            assert_eq!(typed, ["Маяк", "Причал"]);
+        } else {
+            assert_eq!(typed, ["Маяк"]);
+        }
+    }
+}
+
+#[tokio::test]
 async fn desktop_chat_stops_repeated_submission_after_field_is_cleared() {
     use freedive::{control::Evidence, models::Verdict};
 
@@ -3948,7 +4063,16 @@ async fn desktop_chat_stops_repeated_submission_after_field_is_cleared() {
                 elapsed: Duration::ZERO,
             }),
         ),
-        feedback("field", executed()),
+        feedback(
+            "field",
+            ResultMsg::Verified(Evidence {
+                observation_id: 3,
+                verdict: Verdict::Confirmed {
+                    reason: "Field focused".into(),
+                },
+                elapsed: Duration::ZERO,
+            }),
+        ),
         feedback("reentry", executed()),
     ];
     let events = model
